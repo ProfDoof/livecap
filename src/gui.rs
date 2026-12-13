@@ -1,6 +1,8 @@
 //! The caption window: an always-on-top, see-through strip of captions and
 //! translations, with a settings panel to choose what to listen to and
-//! which languages to translate into.
+//! which languages to translate into, and which models to download.
+
+mod models_panel;
 
 use std::num::NonZeroU16;
 use std::path::PathBuf;
@@ -15,6 +17,7 @@ use crate::session::{LiveSession, TranslateSettings, Update};
 use crate::transcribe::Tuning;
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
+use models_panel::ModelsPanel;
 
 /// How many settled lines to keep on screen and in memory.
 const KEEP_LINES: usize = 200;
@@ -116,6 +119,7 @@ struct App {
     /// Notes and the last error, shown under the toolbar.
     messages: Vec<String>,
     show_settings: bool,
+    models: ModelsPanel,
     /// The Spaces setting the window was last given; `None` before the first frame.
     #[cfg(target_os = "macos")]
     spaces_applied: Option<bool>,
@@ -147,6 +151,7 @@ impl App {
         };
         let autostart = form.play.is_some();
         let mut app = Self {
+            models: ModelsPanel::new(store.clone(), &cc.egui_ctx),
             store,
             form,
             look: Look {
@@ -191,6 +196,10 @@ impl App {
 
     fn start(&mut self, ctx: &egui::Context) {
         self.messages.clear();
+        if !self.models.has_speech() {
+            self.show_settings = true;
+            return self.messages.push("Download speech recognition under Models first.".into());
+        }
         let (source, translate) = match self.form.validate() {
             Ok(v) => v,
             Err(e) => return self.messages.push(format!("{e:#}")),
@@ -406,6 +415,9 @@ impl App {
         });
 
         ui.separator();
+        self.models.ui(ui, &self.form.from, &self.form.to, self.active.is_some());
+
+        ui.separator();
         ui.heading("Look");
         ui.add(egui::Slider::new(&mut self.look.font_size, 12.0..=48.0).text("Text size"));
         ui.add(egui::Slider::new(&mut self.look.opacity, 0.0..=1.0).text("Background"));
@@ -490,6 +502,7 @@ impl eframe::App for App {
     /// clicks and captions are handled at once rather than when it is next seen.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_updates();
+        self.models.poll();
         #[cfg(target_os = "macos")]
         self.menu_bar(ctx, frame);
         #[cfg(not(target_os = "macos"))]
@@ -517,6 +530,7 @@ impl eframe::App for App {
     /// Lets a running session wind down before the process ends. GPU
     /// translators must be freed before the process exits, or llama.cpp aborts.
     fn on_exit(&mut self) {
+        self.models.cancel_all();
         self.stop();
         let Some(active) = self.active.take() else { return };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
