@@ -23,6 +23,23 @@ use models_panel::{ModelsPanel, Setup, SetupOutcome};
 /// How many settled lines to keep on screen and in memory.
 const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
 
+/// Shows an error in a dialog, for when there is no terminal to print it to.
+/// Must be called on the main thread.
+pub fn show_error(message: &str) {
+    #[cfg(target_os = "macos")]
+    macos::show_error(message);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, caption) = (wide(message), wide("livecap could not start"));
+        // SAFETY: both strings are NUL-terminated and outlive the call.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR) };
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = message;
+}
+
 /// Runs the window until it is closed. Must be called on the main thread.
 /// `play` replaces live audio with a WAV file, for trying the app out.
 /// The settings panel starts from the settings saved last time, with
@@ -1006,6 +1023,13 @@ mod macos {
         fn livecap_set_shown(view: *mut std::ffi::c_void, shown: bool);
         fn livecap_menu_bar_install(callback: extern "C" fn(i32));
         fn livecap_menu_bar_update(running: bool, all_spaces: bool);
+        fn livecap_show_error(message: *const std::ffi::c_char);
+    }
+
+    pub fn show_error(message: &str) {
+        let message = std::ffi::CString::new(message.replace('\0', " ")).expect("NULs were replaced");
+        // SAFETY: the string outlives the call, which copies it.
+        unsafe { livecap_show_error(message.as_ptr()) };
     }
 
     /// A menu bar menu choice. The numbers match `MenuAction` in Window.swift.

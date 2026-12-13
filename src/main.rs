@@ -11,7 +11,7 @@ mod translate;
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU64};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,6 +229,12 @@ fn main() -> std::process::ExitCode {
     detach_own_console();
     let GuiArgs { play, translate } = gui;
     let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.overrides(), play));
+    // Started from Finder or the Start menu, there is no terminal to see it.
+    if let Err(e) = &result
+        && !std::io::stderr().is_terminal()
+    {
+        gui::show_error(&format!("{e:#}"));
+    }
     std::process::ExitCode::from(report(result) as u8)
 }
 
@@ -372,6 +378,45 @@ fn detach_own_console() {
     if sharing == 1 {
         // SAFETY: no arguments; only detaches this process from its console.
         unsafe { FreeConsole() };
+        redirect_output();
+    }
+}
+
+/// Points standard output and error at a log file in the data folder (or
+/// at NUL), for both Rust and the C runtime the C++ libraries print through.
+/// After `FreeConsole` they still hold the freed console's handle values,
+/// which Windows can give to files opened later: a stray log line would
+/// then be written into a download or the settings file.
+#[cfg(windows)]
+fn redirect_output() {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    unsafe extern "C" {
+        fn _open_osfhandle(handle: isize, flags: i32) -> i32;
+        fn _dup2(from: i32, to: i32) -> i32;
+    }
+    let log = directories::ProjectDirs::from("", "", "livecap")
+        .and_then(|dirs| {
+            std::fs::create_dir_all(dirs.data_dir()).ok()?;
+            std::fs::File::create(dirs.data_dir().join("livecap.log")).ok()
+        })
+        .or_else(|| std::fs::OpenOptions::new().write(true).open("NUL").ok());
+    // SAFETY: a null handle is what a process without a console has.
+    unsafe { SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()) };
+    for (std_handle, fd) in [(STD_OUTPUT_HANDLE, 1), (STD_ERROR_HANDLE, 2)] {
+        let handle = match log.as_ref().map(std::fs::File::try_clone) {
+            Some(Ok(file)) => file.into_raw_handle(),
+            _ => std::ptr::null_mut(),
+        };
+        // SAFETY: `handle` is open and stays open: the C runtime owns it once
+        // `_open_osfhandle` succeeds, and it is never closed.
+        unsafe {
+            SetStdHandle(std_handle, handle);
+            let crt = if handle.is_null() { -1 } else { _open_osfhandle(handle as isize, 0) };
+            if crt >= 0 {
+                _dup2(crt, fd);
+            }
+        }
     }
 }
 

@@ -50,9 +50,9 @@ ct2rs = { version = "0.12.0", default-features = false, features = ["mkl", "dnnl
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }
 # Short (8.3) paths for libraries that open files by narrow string (see
 # opus_mt.rs), letting go of the console window when the app is started as a
-# GUI (see main.rs), and showing and hiding the window from the tray icon (see
-# gui.rs).
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+# GUI, showing startup errors in a dialog (see main.rs and gui.rs), and showing
+# and hiding the window from the tray icon (see gui.rs).
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 # The notification area (tray) icon and its menu, standing in for the macOS
 # menu bar icon.
 tray-icon = { version = "0.28.0", default-features = false }

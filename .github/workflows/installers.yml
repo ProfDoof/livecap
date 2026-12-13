@@ -66,6 +66,13 @@ jobs:
       - name: Build the installer
         run: cargo packager --release --formats ${{ matrix.format }}
 
+      # ct2rs links Intel's OpenMP runtime, and the installer takes every DLL
+      # in target/release. Without this one the installed app cannot start.
+      - name: Check the OpenMP runtime was bundled
+        if: runner.os == 'Windows'
+        shell: bash
+        run: test -f target/release/libiomp5md.dll
+
       - uses: actions/upload-artifact@v7
         with:
           name: livecap-${{ runner.os }}

@@ -180,6 +180,10 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   `lParam`. A right click opens the menu; `MN_GETHMENU` on the menu window
   gives its items, and `WM_COMMAND` with an item's ID to the tray window
   chooses it. UI Automation does not see the menu's items.
+- **Windows console:** started from the Start menu, the window app frees the
+  console Windows gave it and sends its output to `livecap.log` in the data
+  folder. Freed console handles would otherwise be reused by files opened
+  later. Errors at startup are shown in a dialog on both platforms.
 - **Product decisions:**
   - (macOS) It shows on one Space by default, with a setting for every Space.
   - The window is hidden unless captions are running or settings are open.
@@ -191,3 +195,7 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 
 - Live microphone capture has not been tested on Windows (system audio has,
   through WASAPI loopback).
+- Check that models load on Windows from a folder whose path is not ASCII (a
+  user name such as José): model paths reach sherpa-onnx as UTF-8 strings, and
+  its C++ may open them with the ANSI code page. If they fail, pass short (8.3)
+  paths or move the default models folder.
