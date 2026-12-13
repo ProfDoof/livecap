@@ -49,16 +49,34 @@ impl Span {
     }
 }
 
+/// One stretch of speech, from when the VAD hears it start until it ends.
+/// Its partials and its final carry the same `Utterance`, and later speech
+/// always has a larger one, so captions and their translations are matched
+/// by it rather than by where they happen to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Utterance(u64);
+
+impl Utterance {
+    pub fn first() -> Self {
+        Self(0)
+    }
+
+    pub fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
 /// The current best guess for speech that has not ended yet.
 #[derive(Clone, Debug)]
 pub struct Partial {
+    pub utterance: Utterance,
     pub text: Text,
-    pub span: Span,
 }
 
 /// Recognised speech that will not change again.
 #[derive(Clone, Debug)]
 pub struct Final {
+    pub utterance: Utterance,
     pub text: Text,
     pub span: Span,
     /// How long after the speech ended the text was ready.

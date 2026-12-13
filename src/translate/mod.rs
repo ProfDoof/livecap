@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
-use crate::caption::{Final, Partial, Text};
+use crate::caption::{Final, Partial, Text, Utterance};
 use crate::models::{ModelStore, OpusSize};
 
 /// A language code such as `en`, `fr`, `pt-BR` or `zh-Hans`, always in
@@ -208,17 +208,20 @@ pub fn open(
 
 /// A caption and its translation into one language.
 #[derive(Clone, Debug)]
-pub struct Translated<C> {
+pub struct Translated<C, O> {
     pub source: C,
     pub target: Lang,
-    pub outcome: Result<Text, String>,
+    pub outcome: O,
     pub took: Duration,
 }
 
 #[derive(Clone, Debug)]
 pub enum Translation {
-    Final(Translated<Final>),
-    Partial(Translated<Partial>),
+    /// A final's translation, or why it failed.
+    Final(Translated<Final, Result<Text, String>>),
+    /// A partial's translation. Partials that fail are not reported: their
+    /// final follows.
+    Partial(Translated<Partial, Text>),
 }
 
 /// What a worker has been asked to translate.
@@ -227,14 +230,15 @@ struct Inbox {
     finals: VecDeque<Final>,
     /// The newest partial not yet translated, if any.
     partial: Option<Partial>,
-    /// Counts finals ever queued; a partial result is stale if this moved on.
-    finals_queued: u64,
+    /// The latest speech a final has been queued for. A partial of that
+    /// speech or earlier is stale: its final has settled it.
+    settled: Option<Utterance>,
     closed: bool,
 }
 
 enum Job {
     Final(Final),
-    Partial { caption: Partial, finals_queued: u64 },
+    Partial(Partial),
 }
 
 struct Shared {
@@ -271,7 +275,7 @@ impl Shared {
             if takes != Takes::Finals
                 && let Some(caption) = inbox.partial.take()
             {
-                return Some(Job::Partial { caption, finals_queued: inbox.finals_queued });
+                return Some(Job::Partial(caption));
             }
             // A finals thread only gets here once every queued final is done.
             if inbox.closed {
@@ -281,8 +285,9 @@ impl Shared {
         }
     }
 
-    fn is_current(&self, finals_queued: u64) -> bool {
-        self.inbox.lock().unwrap().finals_queued == finals_queued
+    /// Whether no final has settled this partial's speech.
+    fn is_current(&self, partial: &Partial) -> bool {
+        self.inbox.lock().unwrap().settled.is_none_or(|settled| settled < partial.utterance)
     }
 }
 
@@ -300,13 +305,13 @@ fn serve(jobs: &Shared, takes: Takes, target: &Lang, translator: &mut dyn Transl
                 };
                 Translation::Final(Translated { source, target: target.clone(), outcome, took: began.elapsed() })
             }
-            Job::Partial { caption, finals_queued } => {
+            Job::Partial(caption) => {
                 // A failed or empty partial is not worth showing; the final will follow.
                 let Ok(Some(text)) = translator.translate(&caption.text) else { continue };
-                if !jobs.is_current(finals_queued) {
+                if !jobs.is_current(&caption) {
                     continue;
                 }
-                Translation::Partial(Translated { source: caption, target: target.clone(), outcome: Ok(text), took: began.elapsed() })
+                Translation::Partial(Translated { source: caption, target: target.clone(), outcome: text, took: began.elapsed() })
             }
         };
         if !out(result) {
@@ -345,8 +350,8 @@ impl Worker {
     /// Queues a final. Finals are never dropped, and any waiting partial is discarded.
     pub fn send_final(&self, caption: Final) {
         let mut inbox = self.shared.inbox.lock().unwrap();
+        inbox.settled = inbox.settled.max(Some(caption.utterance));
         inbox.finals.push_back(caption);
-        inbox.finals_queued += 1;
         inbox.partial = None;
         self.shared.wake.notify_all();
     }
@@ -427,30 +432,33 @@ mod tests {
     fn span() -> Span {
         Span::new(StreamPos::default(), StreamPos::from_samples(1)).unwrap()
     }
-    fn partial(t: &str) -> Partial {
-        Partial { text: Text::new(t).unwrap(), span: span() }
+    fn utterance(n: u64) -> Utterance {
+        (0..n).fold(Utterance::first(), |u, _| u.next())
     }
-    fn final_(t: &str) -> Final {
-        Final { text: Text::new(t).unwrap(), span: span(), latency: Duration::ZERO }
+    fn partial(t: &str, of: u64) -> Partial {
+        Partial { utterance: utterance(of), text: Text::new(t).unwrap() }
+    }
+    fn final_(t: &str, of: u64) -> Final {
+        Final { utterance: utterance(of), text: Text::new(t).unwrap(), span: span(), latency: Duration::ZERO }
     }
 
     #[test]
     fn finals_all_arrive_in_order_and_stale_partials_are_dropped() {
         let (tx, rx) = mpsc::channel();
         let worker = Worker::spawn("fr".parse().unwrap(), Lanes::One(Box::new(Slow)), move |t| tx.send(t).is_ok()).unwrap();
-        worker.send_partial(partial("p1"));
+        worker.send_partial(partial("p1", 0));
         thread::sleep(Duration::from_millis(5)); // let the worker start on p1
-        worker.send_partial(partial("p2")); // replaced by p3 before it is picked up
-        worker.send_partial(partial("p3"));
-        worker.send_final(final_("one")); // makes p1, already in progress, stale; drops p3
-        worker.send_final(final_("two"));
+        worker.send_partial(partial("p2", 0)); // replaced by p3 before it is picked up
+        worker.send_partial(partial("p3", 0));
+        worker.send_final(final_("one", 0)); // makes p1, already in progress, stale; drops p3
+        worker.send_final(final_("two", 1));
         worker.finish();
 
         let got: Vec<String> = rx
             .iter()
             .map(|t| match t {
                 Translation::Final(f) => format!("final {}", f.outcome.unwrap()),
-                Translation::Partial(p) => format!("partial {}", p.outcome.unwrap()),
+                Translation::Partial(p) => format!("partial {}", p.outcome),
             })
             .collect();
         assert_eq!(got, ["final ONE", "final TWO"]);
@@ -470,8 +478,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let lanes = Lanes::Split { finals: Box::new(Tag("F", 100)), partials: Box::new(Tag("P", 0)) };
         let worker = Worker::spawn("fr".parse().unwrap(), lanes, move |t| tx.send(t).is_ok()).unwrap();
-        worker.send_final(final_("one"));
-        worker.send_partial(partial("next")); // speech after the final, so not stale
+        worker.send_final(final_("one", 0));
+        worker.send_partial(partial("next", 1)); // speech after the final, so not stale
         thread::sleep(Duration::from_millis(20)); // let the partials thread pick it up
         worker.finish();
 
@@ -479,7 +487,7 @@ mod tests {
             .iter()
             .map(|t| match t {
                 Translation::Final(f) => format!("final {}", f.outcome.unwrap()),
-                Translation::Partial(p) => format!("partial {}", p.outcome.unwrap()),
+                Translation::Partial(p) => format!("partial {}", p.outcome),
             })
             .collect();
         assert_eq!(got, ["partial next:P", "final one:F"]);

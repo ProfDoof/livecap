@@ -15,7 +15,7 @@ use sherpa_onnx::{
 };
 
 use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
-use crate::caption::{Caption, Final, Partial, Span, Text};
+use crate::caption::{Caption, Final, Partial, Span, Text, Utterance};
 use crate::models::SpeechModels;
 
 /// Audio kept from before the VAD fires, so a partial does not miss the first syllable.
@@ -114,6 +114,8 @@ pub struct Transcriber {
     next_partial_at: StreamPos,
     last_partial: Option<Text>,
     partial_every: Duration,
+    /// The speech now in progress, or the next to start.
+    utterance: Utterance,
 }
 
 impl Transcriber {
@@ -160,6 +162,7 @@ impl Transcriber {
             next_partial_at: StreamPos::default(),
             last_partial: None,
             partial_every: tuning.partial_every.get(),
+            utterance: Utterance::first(),
         })
     }
 
@@ -175,7 +178,10 @@ impl Transcriber {
 
         if !self.vad.detected() {
             self.keep_last(PREROLL);
-            self.last_partial = None;
+            // Speech too short for a final still had partials: it is over.
+            if self.last_partial.take().is_some() {
+                self.utterance = self.utterance.next();
+            }
             return;
         }
         if self.fed >= self.next_partial_at && self.pending.len() >= samples_in(MIN_PARTIAL) {
@@ -197,11 +203,13 @@ impl Transcriber {
             let text = self.decode(segment.samples());
             let waited = self.fed.as_duration().saturating_sub(end.as_duration());
             if let (Some(text), Some(span)) = (text, Span::new(start, end)) {
-                emit(Caption::Final(Final { text, span, latency: waited + began.elapsed() }));
+                let utterance = self.utterance;
+                emit(Caption::Final(Final { utterance, text, span, latency: waited + began.elapsed() }));
             }
             self.vad.pop();
             self.drop_before(end);
             self.last_partial = None;
+            self.utterance = self.utterance.next();
         }
     }
 
@@ -213,11 +221,11 @@ impl Transcriber {
         let wait = self.partial_every.max(took * 2);
         self.next_partial_at = self.fed.advanced_by(samples_in(wait));
 
-        if let (Some(text), Some(span)) = (text, Span::new(self.pending_start, self.fed))
+        if let Some(text) = text
             && self.last_partial.as_ref() != Some(&text)
         {
             self.last_partial = Some(text.clone());
-            emit(Caption::Partial(Partial { text, span }));
+            emit(Caption::Partial(Partial { utterance: self.utterance, text }));
         }
     }
 

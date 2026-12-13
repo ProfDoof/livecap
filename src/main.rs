@@ -466,7 +466,7 @@ impl Display {
         match event {
             Event::Caption(Caption::Partial(p)) => {
                 // A partial for new speech makes the old partial's translations meaningless.
-                if self.partial.as_ref().is_none_or(|old| old.span.start() != p.span.start()) {
+                if self.partial.as_ref().is_none_or(|old| old.utterance != p.utterance) {
                     self.partial_translations.clear();
                 }
                 self.partial = Some(p.clone());
@@ -498,9 +498,8 @@ impl Display {
                 let _ = writeln!(out);
             }
             Event::Translated(Translation::Partial(t)) => {
-                let same_speech = self.partial.as_ref().is_some_and(|p| p.span.start() == t.source.span.start());
-                if let (true, Ok(text)) = (same_speech, &t.outcome) {
-                    self.partial_translations.insert(t.target.clone(), text.clone());
+                if self.partial.as_ref().is_some_and(|p| p.utterance == t.source.utterance) {
+                    self.partial_translations.insert(t.target.clone(), t.outcome.clone());
                 }
             }
         }
