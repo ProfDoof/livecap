@@ -1,0 +1,185 @@
+//! Speech to text: Silero VAD finds speech, Parakeet turns it into text.
+//!
+//! Parakeet is not a streaming model, so live captions come from two loops:
+//! while someone is speaking, the audio so far is decoded again every so often
+//! to give a [`Partial`]; when the VAD sees the speech end, that segment is
+//! decoded once more to give a [`Final`].
+
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use sherpa_onnx::{
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, SileroVadModelConfig,
+    VadModelConfig, VoiceActivityDetector,
+};
+
+use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
+use crate::caption::{Caption, Final, Partial, Span, Text};
+use crate::models::Installed;
+
+/// Audio kept from before the VAD fires, so a partial does not miss the first syllable.
+const PREROLL: Duration = Duration::from_millis(300);
+/// Shortest stretch of speech worth a partial decode.
+const MIN_PARTIAL: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Debug)]
+pub struct Tuning {
+    /// ONNX Runtime execution provider: `cpu`, `coreml` (macOS), `directml` or `cuda` (Windows).
+    pub provider: String,
+    pub threads: i32,
+    /// Silence that ends a phrase. Lower means faster finals but more mid-sentence splits.
+    pub min_silence: Duration,
+    /// Longest phrase before the VAD forces a split.
+    pub max_speech: Duration,
+    /// Least time between partial decodes. Slow decodes stretch this further.
+    pub partial_every: Duration,
+}
+
+pub struct Transcriber {
+    vad: VoiceActivityDetector,
+    recognizer: OfflineRecognizer,
+    /// Audio from the start of the current utterance (or the pre-roll) up to `fed`.
+    pending: Vec<f32>,
+    pending_start: StreamPos,
+    /// Total model-rate samples received.
+    fed: StreamPos,
+    next_partial_at: StreamPos,
+    last_partial: Option<Text>,
+    partial_every: Duration,
+}
+
+impl Transcriber {
+    /// Loads the models. Taking [`Installed`] means every file is known to exist.
+    pub fn new(models: &Installed, tuning: &Tuning) -> Result<Self> {
+        let vad_config = VadModelConfig {
+            silero_vad: SileroVadModelConfig {
+                model: Some(path(&models.vad)),
+                threshold: 0.5,
+                min_silence_duration: tuning.min_silence.as_secs_f32(),
+                min_speech_duration: 0.25,
+                window_size: 512,
+                max_speech_duration: tuning.max_speech.as_secs_f32(),
+            },
+            sample_rate: MODEL_RATE as i32,
+            num_threads: 1,
+            provider: Some("cpu".into()),
+            ..Default::default()
+        };
+        let buffer_secs = tuning.max_speech.as_secs_f32() * 4.0;
+        let vad = VoiceActivityDetector::create(&vad_config, buffer_secs).context("could not load Silero VAD")?;
+
+        let p = &models.parakeet;
+        let mut config = OfflineRecognizerConfig::default();
+        config.model_config.transducer = OfflineTransducerModelConfig {
+            encoder: Some(path(&p.encoder)),
+            decoder: Some(path(&p.decoder)),
+            joiner: Some(path(&p.joiner)),
+        };
+        config.model_config.tokens = Some(path(&p.tokens));
+        config.model_config.model_type = Some("nemo_transducer".into());
+        config.model_config.num_threads = tuning.threads;
+        config.model_config.provider = Some(tuning.provider.clone());
+        config.decoding_method = Some("greedy_search".into());
+        let recognizer = OfflineRecognizer::create(&config)
+            .with_context(|| format!("could not load Parakeet with the {:?} provider", tuning.provider))?;
+
+        Ok(Self {
+            vad,
+            recognizer,
+            pending: Vec::new(),
+            pending_start: StreamPos::default(),
+            fed: StreamPos::default(),
+            next_partial_at: StreamPos::default(),
+            last_partial: None,
+            partial_every: tuning.partial_every,
+        })
+    }
+
+    pub fn push(&mut self, audio: &ModelAudio, emit: &mut impl FnMut(Caption)) {
+        if audio.is_empty() {
+            return;
+        }
+        self.vad.accept_waveform(audio.samples());
+        self.pending.extend_from_slice(audio.samples());
+        self.fed = self.fed.advanced_by(audio.samples().len());
+
+        self.emit_finals(emit);
+
+        if !self.vad.detected() {
+            self.keep_last(PREROLL);
+            self.last_partial = None;
+            return;
+        }
+        if self.fed >= self.next_partial_at && self.pending.len() >= samples_in(MIN_PARTIAL) {
+            self.emit_partial(emit);
+        }
+    }
+
+    /// Ends the stream: any speech still in progress becomes a final caption.
+    pub fn finish(mut self, emit: &mut impl FnMut(Caption)) {
+        self.vad.flush();
+        self.emit_finals(emit);
+    }
+
+    fn emit_finals(&mut self, emit: &mut impl FnMut(Caption)) {
+        while let Some(segment) = self.vad.front() {
+            let start = StreamPos::from_samples(segment.start().max(0) as u64);
+            let end = start.advanced_by(segment.samples().len());
+            let began = Instant::now();
+            let text = self.decode(segment.samples());
+            let waited = self.fed.as_duration().saturating_sub(end.as_duration());
+            if let (Some(text), Some(span)) = (text, Span::new(start, end)) {
+                emit(Caption::Final(Final { text, span, latency: waited + began.elapsed() }));
+            }
+            self.vad.pop();
+            self.drop_before(end);
+            self.last_partial = None;
+        }
+    }
+
+    fn emit_partial(&mut self, emit: &mut impl FnMut(Caption)) {
+        let began = Instant::now();
+        let text = self.decode(&self.pending);
+        let took = began.elapsed();
+        // Never decode more than about half the time, so finals are not held up.
+        let wait = self.partial_every.max(took * 2);
+        self.next_partial_at = self.fed.advanced_by(samples_in(wait));
+
+        if let (Some(text), Some(span)) = (text, Span::new(self.pending_start, self.fed))
+            && self.last_partial.as_ref() != Some(&text)
+        {
+            self.last_partial = Some(text.clone());
+            emit(Caption::Partial(Partial { text, span }));
+        }
+    }
+
+    fn decode(&self, samples: &[f32]) -> Option<Text> {
+        let stream = self.recognizer.create_stream();
+        stream.accept_waveform(MODEL_RATE as i32, samples);
+        self.recognizer.decode(&stream);
+        stream.get_result().and_then(|r| Text::new(&r.text))
+    }
+
+    /// Forgets pending audio before `pos`.
+    fn drop_before(&mut self, pos: StreamPos) {
+        let n = pos.samples().saturating_sub(self.pending_start.samples()) as usize;
+        let n = n.min(self.pending.len());
+        self.pending.drain(..n);
+        self.pending_start = self.pending_start.advanced_by(n);
+    }
+
+    /// Keeps only the most recent `span` of pending audio.
+    fn keep_last(&mut self, span: Duration) {
+        let excess = self.pending.len().saturating_sub(samples_in(span));
+        self.pending.drain(..excess);
+        self.pending_start = self.pending_start.advanced_by(excess);
+    }
+}
+
+fn samples_in(d: Duration) -> usize {
+    (d.as_secs_f64() * f64::from(MODEL_RATE)) as usize
+}
+
+fn path(p: &std::path::Path) -> String {
+    p.to_string_lossy().into_owned()
+}

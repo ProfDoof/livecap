@@ -1,0 +1,4 @@
+# Match the macOS version the Swift bridge is built for (see build.rs), so the
+# linker does not warn that its objects target a newer macOS than the binary.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "15.0"

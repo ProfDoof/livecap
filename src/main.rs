@@ -1,0 +1,479 @@
+mod audio;
+mod capture;
+mod caption;
+mod models;
+mod transcribe;
+mod translate;
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use crossbeam_channel::{Receiver, RecvTimeoutError, bounded, unbounded};
+
+use audio::{Channels, Conditioner, DeviceFormat, SampleRate};
+use capture::{DeviceStream, Source};
+use caption::{Caption, Partial, Text};
+use models::{ModelStore, OpusSize};
+use transcribe::{Transcriber, Tuning};
+use translate::{Engine, Lanes, Lang, OpusSettings, Translation, Worker};
+
+#[derive(Parser)]
+#[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
+struct Cli {
+    /// Folder for model files (default: the platform's per-user data folder).
+    #[arg(long, global = true)]
+    models_dir: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Download the speech models (about 490 MB).
+    FetchModels,
+    /// Download and convert Opus-MT translation models (about 230 MB per pair, 80 MB for base). Needs uv.
+    FetchTranslation {
+        /// Language being spoken.
+        #[arg(long, default_value = "en")]
+        from: Lang,
+        /// Languages to translate into, comma-separated.
+        #[arg(long, value_delimiter = ',', required = true)]
+        to: Vec<Lang>,
+        /// Model size.
+        #[arg(long, value_enum, default_value_t = OpusSize::Big)]
+        opus_size: OpusSize,
+    },
+    /// Download TranslateGemma 12B (8.4 GB), the GPU translator.
+    FetchGemma,
+    /// List audio devices.
+    Devices,
+    /// Caption live audio.
+    Run {
+        /// What to listen to.
+        #[arg(long, value_enum, default_value_t = SourceKind::System)]
+        source: SourceKind,
+        /// Part of a device name, from `livecap devices`. Default: the system default.
+        #[arg(long)]
+        device: Option<String>,
+        #[command(flatten)]
+        translate: TranslateArgs,
+        #[command(flatten)]
+        tuning: TuningArgs,
+    },
+    /// Caption a WAV file through the same pipeline.
+    File {
+        path: PathBuf,
+        /// Feed the audio at normal speed, as a live source would, so delays are realistic.
+        #[arg(long)]
+        realtime: bool,
+        #[command(flatten)]
+        translate: TranslateArgs,
+        #[command(flatten)]
+        tuning: TuningArgs,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum SourceKind {
+    /// What the computer is playing.
+    System,
+    /// A microphone.
+    Mic,
+}
+
+#[derive(Args)]
+struct TranslateArgs {
+    /// Languages to translate into, comma-separated (e.g. fr,es). Default: no translation.
+    #[arg(long, value_delimiter = ',')]
+    to: Vec<Lang>,
+    /// Language being spoken.
+    #[arg(long, default_value = "en")]
+    from: Lang,
+    /// Translate only settled captions, not the guess shown while someone is still speaking.
+    #[arg(long)]
+    finals_only: bool,
+    /// Translation engine for settled captions.
+    #[arg(long, value_enum, default_value_t = default_engine())]
+    engine: Engine,
+    /// Translation engine for the guesses shown while someone is still speaking.
+    /// Default: opus-mt where its model is installed, otherwise the same as --engine.
+    #[arg(long, value_enum)]
+    partial_engine: Option<Engine>,
+    /// Threads per language for Opus-MT.
+    #[arg(long, default_value_t = 2)]
+    translate_threads: usize,
+    /// Opus-MT model size.
+    #[arg(long, value_enum, default_value_t = OpusSize::Big)]
+    opus_size: OpusSize,
+}
+
+fn default_engine() -> Engine {
+    #[cfg(target_os = "macos")]
+    return Engine::Apple;
+    #[cfg(not(target_os = "macos"))]
+    Engine::Gemma
+}
+
+#[derive(Args)]
+struct TuningArgs {
+    /// ONNX Runtime provider: cpu, coreml (macOS), directml or cuda (Windows).
+    #[arg(long, default_value = "cpu")]
+    provider: String,
+    /// Threads for speech recognition.
+    #[arg(long, default_value_t = 4)]
+    threads: i32,
+    /// Silence, in milliseconds, that ends a phrase.
+    #[arg(long, default_value_t = 300)]
+    silence_ms: u64,
+    /// Longest phrase, in seconds, before it is split.
+    #[arg(long, default_value_t = 8.0)]
+    max_phrase_secs: f32,
+    /// Least time, in milliseconds, between partial captions.
+    #[arg(long, default_value_t = 250)]
+    partial_ms: u64,
+    /// Show how long each caption and translation took.
+    #[arg(long)]
+    stats: bool,
+}
+
+impl TuningArgs {
+    fn tuning(&self) -> Tuning {
+        Tuning {
+            provider: self.provider.clone(),
+            threads: self.threads,
+            min_silence: Duration::from_millis(self.silence_ms),
+            max_speech: Duration::from_secs_f32(self.max_phrase_secs),
+            partial_every: Duration::from_millis(self.partial_ms),
+        }
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+
+    // On macOS the main thread belongs to Apple's frameworks (see
+    // `translate::serve_main_thread`), so the app runs on a thread of its own
+    // and ends the process itself.
+    #[cfg(target_os = "macos")]
+    {
+        thread::spawn(move || {
+            let code = report(app(cli));
+            let _ = std::io::stdout().flush();
+            std::process::exit(code);
+        });
+        translate::serve_main_thread()
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::process::ExitCode::from(report(app(cli)) as u8)
+}
+
+fn report(result: Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            1
+        }
+    }
+}
+
+fn app(cli: Cli) -> Result<()> {
+    let store = ModelStore::new(cli.models_dir)?;
+
+    match cli.command {
+        Command::FetchModels => {
+            store.fetch()?;
+            println!("Models are in {}", store.root().display());
+            Ok(())
+        }
+        Command::FetchTranslation { from, to, opus_size } => {
+            for to in &to {
+                let model = store.fetch_opus_mt(opus_size, &from, to)?;
+                println!("Installed {}", model.dir.display());
+            }
+            Ok(())
+        }
+        Command::FetchGemma => {
+            let model = store.fetch_translategemma()?;
+            println!("Installed {}", model.gguf.display());
+            Ok(())
+        }
+        Command::Devices => capture::list_devices(),
+        Command::Run { source, device, translate, tuning } => {
+            let source = match source {
+                SourceKind::System => Source::System { device },
+                SourceKind::Mic => Source::Microphone { device },
+            };
+            run_live(&store, &source, &translate, &tuning)
+        }
+        Command::File { path, realtime, translate, tuning } => run_file(&store, &path, realtime, &translate, &tuning),
+    }
+}
+
+/// Loads everything a session needs, so nothing can fail once audio is flowing.
+struct Prepared {
+    transcriber: Transcriber,
+    translators: Vec<(Lang, Lanes)>,
+    translate_partials: bool,
+}
+
+fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<Prepared> {
+    let installed = store.installed()?;
+    let opus = OpusSettings { size: translate.opus_size, threads: translate.translate_threads };
+    let open = |engine, to| translate::open(engine, store, &translate.from, to, opus);
+    let translators = translate
+        .to
+        .iter()
+        .map(|to| {
+            let engine = translate.engine;
+            let finals = open(engine, to)?;
+            let lanes = match translate.partial_engine {
+                _ if translate.finals_only => Lanes::One(finals),
+                Some(partial) if partial == engine => Lanes::One(finals),
+                Some(partial) => Lanes::Split { finals, partials: open(partial, to)? },
+                None if engine == Engine::OpusMt => Lanes::One(finals),
+                None => match open(Engine::OpusMt, to) {
+                    Ok(partials) => Lanes::Split { finals, partials },
+                    Err(e) => {
+                        eprintln!("Note: {to} partials will use the same engine as finals. {e:#}");
+                        Lanes::One(finals)
+                    }
+                },
+            };
+            Ok((to.clone(), lanes))
+        })
+        .collect::<Result<_>>()?;
+    eprintln!("Loading models…");
+    let transcriber = Transcriber::new(&installed, &tuning.tuning())?;
+    Ok(Prepared { transcriber, translators, translate_partials: !translate.finals_only })
+}
+
+enum Event {
+    Caption(Caption),
+    Translated(Translation),
+}
+
+/// Starts recognition and translation on their own threads. The returned
+/// channel closes once the audio ends and every translation is done.
+fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<Event>, JoinHandle<()>)> {
+    let Prepared { mut transcriber, translators, translate_partials } = prepared;
+    let (events_tx, events) = unbounded();
+    let workers = translators
+        .into_iter()
+        .map(|(lang, lanes)| {
+            let tx = events_tx.clone();
+            Worker::spawn(lang, lanes, move |t| tx.send(Event::Translated(t)).is_ok())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut conditioner = Conditioner::new(stream.format)?;
+
+    let handle = thread::Builder::new().name("transcribe".into()).spawn(move || {
+        let mut emit = |caption: Caption| {
+            for worker in &workers {
+                match &caption {
+                    Caption::Final(f) => worker.send_final(f.clone()),
+                    Caption::Partial(p) if translate_partials => worker.send_partial(p.clone()),
+                    Caption::Partial(_) => {}
+                }
+            }
+            let _ = events_tx.send(Event::Caption(caption));
+        };
+        // Ends when the audio source closes its sender.
+        for buffer in stream.buffers {
+            transcriber.push(&conditioner.process(&buffer), &mut emit);
+        }
+        transcriber.push(&conditioner.flush(), &mut emit);
+        transcriber.finish(&mut emit);
+        for worker in workers {
+            worker.finish();
+        }
+    })?;
+    Ok((events, handle))
+}
+
+fn run_live(store: &ModelStore, source: &Source, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
+    // Load everything before opening the device, so no audio piles up meanwhile.
+    let prepared = prepare(store, translate, tuning)?;
+    let (capture, stream) = capture::start(source)?;
+    eprintln!("Listening to {} ({}). Press Ctrl-C to stop.\n", capture.device_name, stream.format);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        ctrlc::set_handler(move || stop.store(true, Ordering::Relaxed)).context("could not catch Ctrl-C")?;
+    }
+
+    let (events, worker) = start_pipeline(stream, prepared)?;
+    let mut display = Display::new(tuning.stats);
+    let mut capture = Some(capture);
+    loop {
+        if stop.load(Ordering::Relaxed)
+            && let Some(c) = capture.take()
+        {
+            let dropped = c.dropped_buffers();
+            drop(c);
+            if dropped > 0 {
+                eprintln!("\n{dropped} audio buffers were dropped because recognition fell behind.");
+            }
+        }
+        match events.recv_timeout(Duration::from_millis(100)) {
+            Ok(event) => display.show(&event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    display.end();
+    worker.join().map_err(|_| anyhow!("transcription thread panicked"))
+}
+
+fn run_file(store: &ModelStore, path: &Path, realtime: bool, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
+    let prepared = prepare(store, translate, tuning)?;
+    let wave = sherpa_onnx::Wave::read(&path.to_string_lossy())
+        .with_context(|| format!("could not read {} as a WAV file", path.display()))?;
+    let format = DeviceFormat {
+        rate: SampleRate::new(u32::try_from(wave.sample_rate())?).context("WAV has a 0 Hz sample rate")?,
+        // sherpa-onnx's reader returns the first channel only.
+        channels: Channels::new(1).expect("1 is not 0"),
+    };
+
+    // Play the file into the pipeline 10 ms at a time, as a device would.
+    let samples = wave.samples().to_vec();
+    let (tx, buffers) = bounded(256);
+    let feeder = thread::spawn(move || {
+        let chunk = (format.rate.hz() / 100) as usize;
+        for buffer in samples.chunks(chunk) {
+            if tx.send(buffer.to_vec()).is_err() {
+                break;
+            }
+            if realtime {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    });
+
+    let (events, worker) = start_pipeline(DeviceStream { format, buffers }, prepared)?;
+    let mut display = Display::new(tuning.stats);
+    for event in events {
+        display.show(&event);
+    }
+    display.end();
+    let _ = feeder.join();
+    worker.join().map_err(|_| anyhow!("transcription thread panicked"))
+}
+
+/// Prints finals and their translations as permanent lines. Below them, the
+/// speech still in progress (the partial and its translations) is redrawn in place.
+struct Display {
+    stats: bool,
+    partial: Option<Partial>,
+    partial_translations: BTreeMap<Lang, Text>,
+    /// Lines the in-progress block currently takes up on screen.
+    drawn: usize,
+}
+
+impl Display {
+    /// Longer in-progress lines show only their end, so they never wrap.
+    const WIDTH: usize = 100;
+    const DIM: &str = "\x1b[2m";
+    const RESET: &str = "\x1b[0m";
+    const INDENT: &str = "           ↳ ";
+
+    fn new(stats: bool) -> Self {
+        Self { stats, partial: None, partial_translations: BTreeMap::new(), drawn: 0 }
+    }
+
+    fn show(&mut self, event: &Event) {
+        let mut out = std::io::stdout().lock();
+        self.clear_block(&mut out);
+        let (dim, reset, indent) = (Self::DIM, Self::RESET, Self::INDENT);
+        match event {
+            Event::Caption(Caption::Partial(p)) => {
+                // A partial for new speech makes the old partial's translations meaningless.
+                if self.partial.as_ref().is_none_or(|old| old.span.start() != p.span.start()) {
+                    self.partial_translations.clear();
+                }
+                self.partial = Some(p.clone());
+            }
+            Event::Caption(Caption::Final(f)) => {
+                let at = f.span.start().as_duration().as_secs_f64();
+                let _ = write!(out, "[{at:>7.1}s] {}", f.text);
+                if self.stats {
+                    let _ = write!(out, "  {dim}(+{} ms){reset}", f.latency.as_millis());
+                }
+                let _ = writeln!(out);
+                // The partial was a guess at this same speech; it is now settled.
+                self.partial = None;
+                self.partial_translations.clear();
+            }
+            Event::Translated(Translation::Final(t)) => {
+                match &t.outcome {
+                    Ok(text) => {
+                        let _ = write!(out, "{indent}{}: {text}", t.target);
+                    }
+                    Err(e) => {
+                        let _ = write!(out, "{indent}{}: {dim}translation failed: {e}{reset}", t.target);
+                    }
+                }
+                if self.stats {
+                    let total = t.source.latency + t.took;
+                    let _ = write!(out, "  {dim}(+{} ms, {} ms after speech){reset}", t.took.as_millis(), total.as_millis());
+                }
+                let _ = writeln!(out);
+            }
+            Event::Translated(Translation::Partial(t)) => {
+                let same_speech = self.partial.as_ref().is_some_and(|p| p.span.start() == t.source.span.start());
+                if let (true, Ok(text)) = (same_speech, &t.outcome) {
+                    self.partial_translations.insert(t.target.clone(), text.clone());
+                }
+            }
+        }
+        self.draw_block(&mut out);
+        let _ = out.flush();
+    }
+
+    fn clear_block(&mut self, out: &mut impl Write) {
+        if self.drawn > 0 {
+            let _ = write!(out, "\r\x1b[2K");
+            for _ in 1..self.drawn {
+                let _ = write!(out, "\x1b[1A\x1b[2K");
+            }
+        }
+        self.drawn = 0;
+    }
+
+    fn draw_block(&mut self, out: &mut impl Write) {
+        let Some(p) = &self.partial else { return };
+        let (dim, reset) = (Self::DIM, Self::RESET);
+        let _ = write!(out, "{dim}{}{reset}", tail(p.text.as_str(), Self::WIDTH));
+        self.drawn = 1;
+        for (lang, text) in &self.partial_translations {
+            let line = tail(text.as_str(), Self::WIDTH - Self::INDENT.chars().count() - lang.as_str().len() - 2);
+            let _ = write!(out, "\n{dim}{}{lang}: {line}{reset}", Self::INDENT);
+            self.drawn += 1;
+        }
+    }
+
+    fn end(&mut self) {
+        if self.drawn > 0 {
+            println!();
+        }
+    }
+}
+
+fn tail(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        s.to_owned()
+    } else {
+        let skip = count - (max_chars - 1);
+        format!("…{}", s.chars().skip(skip).collect::<String>())
+    }
+}

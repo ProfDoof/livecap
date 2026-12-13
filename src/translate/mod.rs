@@ -1,0 +1,347 @@
+//! Translation of captions.
+//!
+//! Each target language gets its own worker thread, so a slow translation never
+//! delays recognition, and several languages are translated side by side.
+//!
+//! Finals and partials are treated differently, and the [`Inbox`] makes that
+//! structural: finals wait in a queue and are never dropped; partials share a
+//! single slot that each newer partial overwrites. A worker always takes a
+//! queued final first, and a partial translation that finishes after a final
+//! was queued is discarded, because that final has settled the same speech.
+
+#[cfg(target_os = "macos")]
+mod apple;
+mod gemma;
+mod gemma_langs;
+mod opus_mt;
+#[cfg(target_os = "macos")]
+pub use apple::serve_main_thread;
+
+use std::collections::VecDeque;
+use std::str::FromStr;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, bail};
+
+use crate::caption::{Final, Partial, Text};
+use crate::models::{ModelStore, OpusSize};
+
+/// A language code such as `en`, `fr` or `zh-Hans`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Lang(String);
+
+impl FromStr for Lang {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let valid = !s.is_empty()
+            && s.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()));
+        if valid { Ok(Self(s.to_owned())) } else { Err(format!("{s:?} is not a language code such as en or zh-Hans")) }
+    }
+}
+
+impl Lang {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for Lang {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// One translation engine for one language pair.
+pub trait Translator: Send {
+    /// The translated text, or `None` if the engine returned nothing.
+    fn translate(&mut self, text: &Text) -> Result<Option<Text>>;
+}
+
+/// Opus-MT settings, ignored by other engines.
+#[derive(Clone, Copy, Debug)]
+pub struct OpusSettings {
+    pub size: OpusSize,
+    pub threads: usize,
+}
+
+/// Which translation engine to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Engine {
+    /// Apple's on-device Translation framework (macOS 26+).
+    #[cfg(target_os = "macos")]
+    Apple,
+    /// Helsinki-NLP Opus-MT models on CTranslate2. One model per language pair.
+    OpusMt,
+    /// Google's TranslateGemma 12B on the GPU (Metal or Vulkan). One model for all languages.
+    Gemma,
+}
+
+/// Opens a translator for `from` to `to`, failing now rather than mid-session
+/// if the pair cannot be translated.
+pub fn open(engine: Engine, store: &ModelStore, from: &Lang, to: &Lang, opus: OpusSettings) -> Result<Box<dyn Translator>> {
+    if from == to {
+        bail!("cannot translate {from} into itself");
+    }
+    Ok(match engine {
+        #[cfg(target_os = "macos")]
+        Engine::Apple => Box::new(apple::AppleTranslator::open(from, to)?),
+        Engine::OpusMt => Box::new(opus_mt::OpusMt::open(&store.opus_mt(opus.size, from, to)?, opus.threads)?),
+        Engine::Gemma => Box::new(gemma::Gemma::open(&store.translategemma()?, from, to, 4)?),
+    })
+}
+
+/// A caption and its translation into one language.
+#[derive(Clone, Debug)]
+pub struct Translated<C> {
+    pub source: C,
+    pub target: Lang,
+    pub outcome: Result<Text, String>,
+    pub took: Duration,
+}
+
+#[derive(Clone, Debug)]
+pub enum Translation {
+    Final(Translated<Final>),
+    Partial(Translated<Partial>),
+}
+
+/// What a worker has been asked to translate.
+#[derive(Default)]
+struct Inbox {
+    finals: VecDeque<Final>,
+    /// The newest partial not yet translated, if any.
+    partial: Option<Partial>,
+    /// Counts finals ever queued; a partial result is stale if this moved on.
+    finals_queued: u64,
+    closed: bool,
+}
+
+enum Job {
+    Final(Final),
+    Partial { caption: Partial, finals_queued: u64 },
+}
+
+struct Shared {
+    inbox: Mutex<Inbox>,
+    wake: Condvar,
+}
+
+/// Which translator handles which captions for one language.
+pub enum Lanes {
+    /// One translator, on one thread, for finals and partials alike.
+    One(Box<dyn Translator>),
+    /// Separate translators on separate threads, so a slow, careful engine for
+    /// finals never holds up the quick guesses translated while speech goes on.
+    Split { finals: Box<dyn Translator>, partials: Box<dyn Translator> },
+}
+
+/// Which jobs a worker thread takes from the shared inbox.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Both,
+    Finals,
+    Partials,
+}
+
+impl Shared {
+    fn next_job(&self, takes: Takes) -> Option<Job> {
+        let mut inbox = self.inbox.lock().unwrap();
+        loop {
+            if takes != Takes::Partials
+                && let Some(f) = inbox.finals.pop_front()
+            {
+                return Some(Job::Final(f));
+            }
+            if takes != Takes::Finals
+                && let Some(caption) = inbox.partial.take()
+            {
+                return Some(Job::Partial { caption, finals_queued: inbox.finals_queued });
+            }
+            // A finals thread only gets here once every queued final is done.
+            if inbox.closed {
+                return None;
+            }
+            inbox = self.wake.wait(inbox).unwrap();
+        }
+    }
+
+    fn is_current(&self, finals_queued: u64) -> bool {
+        self.inbox.lock().unwrap().finals_queued == finals_queued
+    }
+}
+
+type Out = Arc<dyn Fn(Translation) -> bool + Send + Sync>;
+
+fn serve(jobs: &Shared, takes: Takes, target: &Lang, translator: &mut dyn Translator, out: &Out) {
+    while let Some(job) = jobs.next_job(takes) {
+        let began = Instant::now();
+        let result = match job {
+            Job::Final(source) => {
+                let outcome = match translator.translate(&source.text) {
+                    Ok(Some(text)) => Ok(text),
+                    Ok(None) => continue,
+                    Err(e) => Err(format!("{e:#}")),
+                };
+                Translation::Final(Translated { source, target: target.clone(), outcome, took: began.elapsed() })
+            }
+            Job::Partial { caption, finals_queued } => {
+                // A failed or empty partial is not worth showing; the final will follow.
+                let Ok(Some(text)) = translator.translate(&caption.text) else { continue };
+                if !jobs.is_current(finals_queued) {
+                    continue;
+                }
+                Translation::Partial(Translated { source: caption, target: target.clone(), outcome: Ok(text), took: began.elapsed() })
+            }
+        };
+        if !out(result) {
+            break;
+        }
+    }
+}
+
+/// A running translation worker for one target language.
+pub struct Worker {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Worker {
+    /// `out` receives each result and returns false once nobody is listening.
+    pub fn spawn(target: Lang, lanes: Lanes, out: impl Fn(Translation) -> bool + Send + Sync + 'static) -> Result<Self> {
+        let shared = Arc::new(Shared { inbox: Mutex::new(Inbox::default()), wake: Condvar::new() });
+        let out: Out = Arc::new(out);
+        let lanes = match lanes {
+            Lanes::One(t) => vec![(Takes::Both, t, "")],
+            Lanes::Split { finals, partials } => vec![(Takes::Finals, finals, ""), (Takes::Partials, partials, "-partials")],
+        };
+        let threads = lanes
+            .into_iter()
+            .map(|(takes, mut translator, suffix)| {
+                let (jobs, out, target) = (shared.clone(), out.clone(), target.clone());
+                thread::Builder::new()
+                    .name(format!("translate-{target}{suffix}"))
+                    .spawn(move || serve(&jobs, takes, &target, translator.as_mut(), &out))
+            })
+            .collect::<std::io::Result<_>>()?;
+        Ok(Self { shared, threads })
+    }
+
+    /// Queues a final. Finals are never dropped, and any waiting partial is discarded.
+    pub fn send_final(&self, caption: Final) {
+        let mut inbox = self.shared.inbox.lock().unwrap();
+        inbox.finals.push_back(caption);
+        inbox.finals_queued += 1;
+        inbox.partial = None;
+        self.shared.wake.notify_all();
+    }
+
+    /// Offers a partial. It replaces any partial still waiting.
+    pub fn send_partial(&self, caption: Partial) {
+        let mut inbox = self.shared.inbox.lock().unwrap();
+        inbox.partial = Some(caption);
+        self.shared.wake.notify_all();
+    }
+
+    /// Lets the worker finish its queued finals, then waits for it.
+    pub fn finish(self) {
+        {
+            let mut inbox = self.shared.inbox.lock().unwrap();
+            inbox.closed = true;
+            inbox.partial = None;
+        }
+        self.shared.wake.notify_all();
+        for thread in self.threads {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::StreamPos;
+    use crate::caption::Span;
+    use std::sync::mpsc;
+
+    #[test]
+    fn language_codes() {
+        assert!("fr".parse::<Lang>().is_ok());
+        assert!("zh-Hans".parse::<Lang>().is_ok());
+        assert!("".parse::<Lang>().is_err());
+        assert!("en-".parse::<Lang>().is_err());
+        assert!("e n".parse::<Lang>().is_err());
+    }
+
+    /// Upper-cases text, slowly, so jobs pile up while it works.
+    struct Slow;
+    impl Translator for Slow {
+        fn translate(&mut self, text: &Text) -> Result<Option<Text>> {
+            thread::sleep(Duration::from_millis(30));
+            Ok(Text::new(&text.as_str().to_uppercase()))
+        }
+    }
+
+    fn span() -> Span {
+        Span::new(StreamPos::default(), StreamPos::from_samples(1)).unwrap()
+    }
+    fn partial(t: &str) -> Partial {
+        Partial { text: Text::new(t).unwrap(), span: span() }
+    }
+    fn final_(t: &str) -> Final {
+        Final { text: Text::new(t).unwrap(), span: span(), latency: Duration::ZERO }
+    }
+
+    #[test]
+    fn finals_all_arrive_in_order_and_stale_partials_are_dropped() {
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn("fr".parse().unwrap(), Lanes::One(Box::new(Slow)), move |t| tx.send(t).is_ok()).unwrap();
+        worker.send_partial(partial("p1"));
+        thread::sleep(Duration::from_millis(5)); // let the worker start on p1
+        worker.send_partial(partial("p2")); // replaced by p3 before it is picked up
+        worker.send_partial(partial("p3"));
+        worker.send_final(final_("one")); // makes p1, already in progress, stale; drops p3
+        worker.send_final(final_("two"));
+        worker.finish();
+
+        let got: Vec<String> = rx
+            .iter()
+            .map(|t| match t {
+                Translation::Final(f) => format!("final {}", f.outcome.unwrap()),
+                Translation::Partial(p) => format!("partial {}", p.outcome.unwrap()),
+            })
+            .collect();
+        assert_eq!(got, ["final ONE", "final TWO"]);
+    }
+
+    /// Tags text with a label after a delay.
+    struct Tag(&'static str, u64);
+    impl Translator for Tag {
+        fn translate(&mut self, text: &Text) -> Result<Option<Text>> {
+            thread::sleep(Duration::from_millis(self.1));
+            Ok(Text::new(&format!("{}:{}", text.as_str(), self.0)))
+        }
+    }
+
+    #[test]
+    fn split_lanes_translate_partials_while_a_slow_final_is_in_progress() {
+        let (tx, rx) = mpsc::channel();
+        let lanes = Lanes::Split { finals: Box::new(Tag("F", 100)), partials: Box::new(Tag("P", 0)) };
+        let worker = Worker::spawn("fr".parse().unwrap(), lanes, move |t| tx.send(t).is_ok()).unwrap();
+        worker.send_final(final_("one"));
+        worker.send_partial(partial("next")); // speech after the final, so not stale
+        thread::sleep(Duration::from_millis(20)); // let the partials thread pick it up
+        worker.finish();
+
+        let got: Vec<String> = rx
+            .iter()
+            .map(|t| match t {
+                Translation::Final(f) => format!("final {}", f.outcome.unwrap()),
+                Translation::Partial(p) => format!("partial {}", p.outcome.unwrap()),
+            })
+            .collect();
+        assert_eq!(got, ["partial next:P", "final one:F"]);
+    }
+}

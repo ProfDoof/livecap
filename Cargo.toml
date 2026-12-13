@@ -1,0 +1,36 @@
+[package]
+name = "livecap"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# CTranslate2. Opus-MT models use SentencePiece. Each platform adds its maths
+# library in a target section below; Cargo merges the features.
+ct2rs = { version = "0.12.0", default-features = false, features = ["sentencepiece"] }
+anyhow = "1.0.105"
+bzip2 = "0.6.1"
+clap = { version = "4.6.10", features = ["derive"] }
+cpal = "0.18"
+crossbeam-channel = "0.5.17"
+ctrlc = "3.5.4"
+directories = "6.0.0"
+# llama.cpp, for TranslateGemma. Each platform adds its GPU backend below.
+llama-cpp-2 = { version = "0.1.161", default-features = false }
+# Shared, not static: ONNX Runtime inside it bundles a newer protobuf than
+# SentencePiece (used by ct2rs). Statically linked, the two copies clash.
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
+tar = "0.4.46"
+ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+# Apple's Accelerate for float maths, Ruy for int8 on ARM. Nothing to install.
+ct2rs = { version = "0.12.0", default-features = false, features = ["accelerate", "ruy"] }
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Intel MKL and oneDNN for fast int8 on x86 (needs Intel oneAPI to build).
+# No CUDA: the target machine has an AMD GPU.
+ct2rs = { version = "0.12.0", default-features = false, features = ["mkl", "dnnl", "openmp-runtime-intel"] }
+# Vulkan runs on AMD GPUs without ROCm (needs the Vulkan SDK to build). No
+# OpenMP here: the model runs on the GPU, and MKL already brings Intel's OpenMP.
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }
