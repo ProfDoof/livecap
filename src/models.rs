@@ -39,16 +39,20 @@ pub struct ModelStore {
 
 /// The Parakeet TDT 0.6B v3 transducer (25 European languages), int8.
 pub struct Parakeet {
-    pub encoder: PathBuf,
-    pub decoder: PathBuf,
-    pub joiner: PathBuf,
-    pub tokens: PathBuf,
+    encoder: PathBuf,
+    decoder: PathBuf,
+    joiner: PathBuf,
+    tokens: PathBuf,
 }
 
 /// The speech recognition models, all known to be on disk.
+///
+/// This and the other model handles have private fields: only [`ModelStore`]
+/// makes them, after checking their files, so holding one proves the files
+/// were there.
 pub struct SpeechModels {
-    pub vad: PathBuf,
-    pub parakeet: Parakeet,
+    vad: PathBuf,
+    parakeet: Parakeet,
 }
 
 /// Which Opus-MT model family to use.
@@ -72,14 +76,12 @@ impl OpusSize {
 
 /// TranslateGemma 12B as a llama.cpp GGUF file, known to be on disk.
 pub struct GemmaModel {
-    pub gguf: PathBuf,
+    gguf: PathBuf,
 }
 
 /// An Opus-MT model converted for CTranslate2, known to be on disk.
 pub struct OpusMtModel {
-    pub dir: PathBuf,
-    pub source_spm: PathBuf,
-    pub target_spm: PathBuf,
+    dir: PathBuf,
 }
 
 impl ModelStore {
@@ -127,7 +129,7 @@ impl ModelStore {
         if !OPUS_FILES.iter().all(|f| dir.join(f).is_file()) {
             bail!("the Opus-MT model {} is not installed; run `livecap models add {}`", pair.folder(), pair.folder());
         }
-        Ok(OpusMtModel { source_spm: dir.join("source.spm"), target_spm: dir.join("target.spm"), dir })
+        Ok(OpusMtModel { dir })
     }
 
     /// TranslateGemma 12B, if it is installed.
@@ -204,5 +206,57 @@ impl SpeechModels {
     fn files(&self) -> impl Iterator<Item = &Path> {
         let p = &self.parakeet;
         [&self.vad, &p.encoder, &p.decoder, &p.joiner, &p.tokens].into_iter().map(PathBuf::as_path)
+    }
+
+    /// Silero VAD.
+    pub fn vad(&self) -> &Path {
+        &self.vad
+    }
+
+    pub fn parakeet(&self) -> &Parakeet {
+        &self.parakeet
+    }
+}
+
+impl Parakeet {
+    pub fn encoder(&self) -> &Path {
+        &self.encoder
+    }
+
+    pub fn decoder(&self) -> &Path {
+        &self.decoder
+    }
+
+    pub fn joiner(&self) -> &Path {
+        &self.joiner
+    }
+
+    pub fn tokens(&self) -> &Path {
+        &self.tokens
+    }
+}
+
+impl GemmaModel {
+    pub fn gguf(&self) -> &Path {
+        &self.gguf
+    }
+}
+
+impl OpusMtModel {
+    /// The folder CTranslate2 loads.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn source_spm(&self) -> PathBuf {
+        self.dir.join("source.spm")
+    }
+
+    pub fn target_spm(&self) -> PathBuf {
+        self.dir.join("target.spm")
+    }
+
+    pub fn shared_vocabulary(&self) -> PathBuf {
+        self.dir.join("shared_vocabulary.json")
     }
 }

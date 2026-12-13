@@ -52,8 +52,8 @@ fn load(files: &GemmaModel) -> Result<Arc<Loaded>> {
     let backend = LlamaBackend::init().context("could not start llama.cpp")?;
     // Every layer on the GPU; llama.cpp keeps what does not fit on the CPU.
     let params = LlamaModelParams::default().with_n_gpu_layers(1000);
-    let model = LlamaModel::load_from_file(&backend, &files.gguf, &params)
-        .with_context(|| format!("could not load {}", files.gguf.display()))?;
+    let model = LlamaModel::load_from_file(&backend, files.gguf(), &params)
+        .with_context(|| format!("could not load {}", files.gguf().display()))?;
     let loaded = Arc::new(Loaded { model, backend });
     *shared = Arc::downgrade(&loaded);
     Ok(loaded)

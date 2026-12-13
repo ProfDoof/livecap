@@ -83,7 +83,7 @@ impl Transcriber {
     pub fn new(models: &SpeechModels, tuning: &Tuning) -> Result<Self> {
         let vad_config = VadModelConfig {
             silero_vad: SileroVadModelConfig {
-                model: Some(path(&models.vad)),
+                model: Some(path(models.vad())),
                 threshold: 0.5,
                 min_silence_duration: tuning.min_silence.as_secs_f32(),
                 min_speech_duration: 0.25,
@@ -98,14 +98,14 @@ impl Transcriber {
         let buffer_secs = tuning.max_speech.as_secs_f32() * 4.0;
         let vad = VoiceActivityDetector::create(&vad_config, buffer_secs).context("could not load Silero VAD")?;
 
-        let p = &models.parakeet;
+        let p = models.parakeet();
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.transducer = OfflineTransducerModelConfig {
-            encoder: Some(path(&p.encoder)),
-            decoder: Some(path(&p.decoder)),
-            joiner: Some(path(&p.joiner)),
+            encoder: Some(path(p.encoder())),
+            decoder: Some(path(p.decoder())),
+            joiner: Some(path(p.joiner())),
         };
-        config.model_config.tokens = Some(path(&p.tokens));
+        config.model_config.tokens = Some(path(p.tokens()));
         config.model_config.model_type = Some("nemo_transducer".into());
         config.model_config.num_threads = i32::from(tuning.threads.get());
         config.model_config.provider = Some(tuning.provider.name().into());

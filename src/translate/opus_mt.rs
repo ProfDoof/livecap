@@ -50,7 +50,7 @@ impl ct2rs::Tokenizer for Steered {
 /// The token to start each sentence with, if the model writes more than one
 /// language: those have tokens such as `>>por<<` in their vocabulary.
 fn target_token(model: &OpusMtModel, to: &Lang) -> Result<Option<String>> {
-    let path = model.dir.join("shared_vocabulary.json");
+    let path = model.shared_vocabulary();
     let vocab: Vec<String> = serde_json::from_str(&fs::read_to_string(&path)?)
         .with_context(|| format!("could not read {}", path.display()))?;
     let is_target = |t: &String| t.starts_with(">>") && t.ends_with("<<");
@@ -60,14 +60,14 @@ fn target_token(model: &OpusMtModel, to: &Lang) -> Result<Option<String>> {
     let token = TARGET_TOKENS.iter().find(|(lang, _)| *lang == to.as_str()).map(|(_, token)| *token);
     match token {
         Some(token) if vocab.iter().any(|t| t == token) => Ok(Some(token.to_owned())),
-        _ => bail!("{} writes several languages, and livecap does not know which token picks {to}", model.dir.display()),
+        _ => bail!("{} writes several languages, and livecap does not know which token picks {to}", model.dir().display()),
     }
 }
 
 impl OpusMt {
     /// Loads a model. Taking [`OpusMtModel`] means its files are known to exist.
     pub fn open(model: &OpusMtModel, to: &Lang, threads: usize) -> Result<Self> {
-        let pieces = SentencePiece::from_file(&model.source_spm, &model.target_spm)
+        let pieces = SentencePiece::from_file(model.source_spm(), model.target_spm())
             .context("could not load the Opus-MT tokenizer")?;
         let tokenizer = Steered { pieces, target: target_token(model, to)? };
         let config = Config {
@@ -75,8 +75,8 @@ impl OpusMt {
             num_threads_per_replica: threads,
             ..Config::default()
         };
-        let translator = ct2rs::Translator::with_tokenizer(&model.dir, tokenizer, &config)
-            .with_context(|| format!("could not load {}", model.dir.display()))?;
+        let translator = ct2rs::Translator::with_tokenizer(model.dir(), tokenizer, &config)
+            .with_context(|| format!("could not load {}", model.dir().display()))?;
         let options = TranslationOptions {
             // Greedy search: about twice as fast as a beam, nearly as good for one sentence.
             beam_size: 1,
