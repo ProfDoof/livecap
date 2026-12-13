@@ -33,15 +33,15 @@ pub fn default_engine() -> Engine {
 }
 
 /// Everything a session needs, loaded, so nothing can fail once audio flows.
-pub struct Prepared {
+struct Prepared {
     transcriber: Transcriber,
     translators: Vec<(Lang, Lanes)>,
     translate_partials: bool,
     /// Things worth telling the user that did not stop the session.
-    pub notes: Vec<String>,
+    notes: Vec<String>,
 }
 
-pub fn prepare(store: &ModelStore, translate: &TranslateSettings, tuning: &Tuning) -> Result<Prepared> {
+fn prepare(store: &ModelStore, translate: &TranslateSettings, tuning: &Tuning) -> Result<Prepared> {
     let speech = store.speech()?;
     let open = |engine, pair: &Pair| translate::open(engine, store, pair, translate.opus, translate.gemma);
     let mut notes = Vec::new();
@@ -77,7 +77,7 @@ pub enum Event {
 
 /// Starts recognition and translation on their own threads. The returned
 /// channel closes once the audio ends and every translation is done.
-pub fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<Event>, JoinHandle<()>)> {
+fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<Event>, JoinHandle<()>)> {
     let Prepared { mut transcriber, translators, translate_partials, notes: _ } = prepared;
     let (events_tx, events) = unbounded();
     let workers = translators

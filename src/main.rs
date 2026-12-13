@@ -12,18 +12,16 @@ mod translate;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU64};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
-use crossbeam_channel::{bounded, unbounded};
+use crossbeam_channel::unbounded;
 
-use audio::{Channels, DeviceFormat, SampleRate};
-use capture::{DeviceStream, Source, SourceKind};
+use capture::{Pace, Source, SourceKind};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
@@ -87,6 +85,13 @@ enum ModelsCommand {
 enum Command {
     /// Open the caption window (the default).
     Gui(GuiArgs),
+    #[command(flatten)]
+    Cli(CliCommand),
+}
+
+/// Commands that run in the terminal.
+#[derive(Subcommand)]
+enum CliCommand {
     /// List, download or delete models.
     #[command(subcommand)]
     Models(ModelsCommand),
@@ -201,19 +206,20 @@ fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
 
 fn main() -> std::process::ExitCode {
     let Cli { models_dir, gui, command } = Cli::parse();
-    let command = match command {
-        // The window needs the main thread. On macOS its event loop also runs
-        // the main dispatch queue, which Apple's Translation framework relies on.
-        None | Some(Command::Gui(_)) => {
-            let GuiArgs { play, translate } = match command {
-                Some(Command::Gui(args)) => args,
-                _ => gui,
-            };
-            let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.settings()?, play));
-            return std::process::ExitCode::from(report(result) as u8);
-        }
-        Some(command) => command,
+    // The window needs the main thread. On macOS its event loop also runs
+    // the main dispatch queue, which Apple's Translation framework relies on.
+    let gui = match command {
+        None => gui,
+        Some(Command::Gui(args)) => args,
+        Some(Command::Cli(command)) => return run_cli(models_dir, command),
     };
+    let GuiArgs { play, translate } = gui;
+    let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.settings()?, play));
+    std::process::ExitCode::from(report(result) as u8)
+}
+
+/// Runs a terminal command and exits.
+fn run_cli(models_dir: Option<PathBuf>, command: CliCommand) -> std::process::ExitCode {
 
     // On macOS the main thread belongs to Apple's frameworks (see
     // `translate::serve_main_thread`), so the app runs on a thread of its own
@@ -325,21 +331,24 @@ fn report(result: Result<()>) -> i32 {
 }
 
 /// Runs a command-line command, off the main thread on macOS.
-fn app(models_dir: Option<PathBuf>, command: Command) -> Result<()> {
+fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
     let store = ModelStore::new(models_dir)?;
 
     match command {
-        Command::Gui(_) => unreachable!("main opens the window itself, on the main thread"),
-        Command::Models(command) => manage_models(&store, command),
-        Command::Devices => capture::list_devices(),
-        Command::Run { source, device, translate, tuning } => {
-            run_live(&store, Source::new(source, device), &translate, &tuning)
+        CliCommand::Models(command) => manage_models(&store, command),
+        CliCommand::Devices => capture::list_devices(),
+        CliCommand::Run { source, device, translate, tuning } => {
+            run_session(&store, Source::new(source, device), &translate, &tuning)
         }
-        Command::File { path, realtime, translate, tuning } => run_file(&store, &path, realtime, &translate, &tuning),
+        CliCommand::File { path, realtime, translate, tuning } => {
+            let pace = if realtime { Pace::Live } else { Pace::Fast };
+            run_session(&store, Source::File { path, pace }, &translate, &tuning)
+        }
     }
 }
 
-fn run_live(store: &ModelStore, source: Source, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
+/// Captions a device or a file until it ends or Ctrl-C is pressed.
+fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
     eprintln!("Loading models…");
     let (tx, updates) = unbounded();
     let session = LiveSession::start(store.clone(), source, translate.settings()?, tuning.tuning(), move |u| {
@@ -368,45 +377,6 @@ fn run_live(store: &ModelStore, source: Source, translate: &TranslateArgs, tunin
         }
     }
     Err(anyhow!("the session ended without reporting why"))
-}
-
-fn run_file(store: &ModelStore, path: &Path, realtime: bool, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
-    eprintln!("Loading models…");
-    let prepared = session::prepare(store, &translate.settings()?, &tuning.tuning())?;
-    for note in &prepared.notes {
-        eprintln!("Note: {note}");
-    }
-    let wave = sherpa_onnx::Wave::read(&path.to_string_lossy())
-        .with_context(|| format!("could not read {} as a WAV file", path.display()))?;
-    let format = DeviceFormat {
-        rate: SampleRate::new(u32::try_from(wave.sample_rate())?).context("WAV has a 0 Hz sample rate")?,
-        // sherpa-onnx's reader returns the first channel only.
-        channels: Channels::new(1).expect("1 is not 0"),
-    };
-
-    // Play the file into the pipeline 10 ms at a time, as a device would.
-    let samples = wave.samples().to_vec();
-    let (tx, buffers) = bounded(256);
-    let feeder = thread::spawn(move || {
-        let chunk = (format.rate.hz() / 100) as usize;
-        for buffer in samples.chunks(chunk) {
-            if tx.send(buffer.to_vec()).is_err() {
-                break;
-            }
-            if realtime {
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-    });
-
-    let (events, worker) = session::start_pipeline(DeviceStream { format, buffers }, prepared)?;
-    let mut display = Display::new(tuning.stats);
-    for event in events {
-        display.show(&event);
-    }
-    display.end();
-    let _ = feeder.join();
-    worker.join().map_err(|_| anyhow!("transcription thread panicked"))
 }
 
 /// Prints finals and their translations as permanent lines. Below them, the

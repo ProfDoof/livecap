@@ -36,9 +36,17 @@ pub enum Source {
     System { device: Option<String> },
     /// A microphone. `None` means the default input.
     Microphone { device: Option<String> },
-    /// A WAV file played at normal speed, as if it were live. For trying the
-    /// app out without anyone talking.
-    File(PathBuf),
+    /// A WAV file, for trying the app out or measuring it without anyone talking.
+    File { path: PathBuf, pace: Pace },
+}
+
+/// How fast a file is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// At normal speed, as a live source would deliver it, so delays are realistic.
+    Live,
+    /// As fast as recognition keeps up.
+    Fast,
 }
 
 impl Source {
@@ -86,17 +94,19 @@ pub struct DeviceStream {
 
 pub fn start(source: &Source) -> Result<(Capture, DeviceStream)> {
     let host = cpal::default_host();
-    let (device, supported) = match source {
-        Source::File(path) => return play_file(path),
+    let (device, supported, failure) = match source {
+        Source::File { path, pace } => return play_file(path, *pace),
         Source::System { device } => {
             let device = pick(host.output_devices()?, host.default_output_device(), device.as_deref(), "output")?;
             let config = device.default_output_config().context("output device has no default format")?;
-            (device, config)
+            let failure = "could not capture system audio. On macOS, allow this terminal under \
+                 System Settings > Privacy & Security > Screen & System Audio Recording";
+            (device, config, failure)
         }
         Source::Microphone { device } => {
             let device = pick(host.input_devices()?, host.default_input_device(), device.as_deref(), "input")?;
             let config = device.default_input_config().context("microphone has no default format")?;
-            (device, config)
+            (device, config, "could not open the microphone")
         }
     };
 
@@ -116,20 +126,16 @@ pub fn start(source: &Source) -> Result<(Capture, DeviceStream)> {
         SampleFormat::U16 => build::<u16>(&device, config, tx, dropped.clone()),
         other => bail!("unsupported sample format {other}"),
     }
-    .with_context(|| match source {
-        Source::System { .. } => "could not capture system audio. On macOS, allow this terminal under \
-             System Settings > Privacy & Security > Screen & System Audio Recording",
-        Source::Microphone { .. } => "could not open the microphone",
-        Source::File(_) => unreachable!("files are played above"),
-    })?;
+    .context(failure)?;
     stream.play().context("could not start the audio stream")?;
 
     let capture = Capture { _feed: Feed::Device { _stream: stream }, dropped, device_name: device.to_string() };
     Ok((capture, DeviceStream { format, buffers: rx }))
 }
 
-/// Plays a WAV file into a stream 10 ms at a time, as a device would.
-fn play_file(path: &std::path::Path) -> Result<(Capture, DeviceStream)> {
+/// Plays a WAV file into a stream 10 ms at a time, as a device would. Unlike
+/// a device, it waits for the pipeline rather than dropping audio.
+fn play_file(path: &std::path::Path, pace: Pace) -> Result<(Capture, DeviceStream)> {
     let wave = sherpa_onnx::Wave::read(&path.to_string_lossy())
         .with_context(|| format!("could not read {} as a WAV file", path.display()))?;
     let format = DeviceFormat {
@@ -147,7 +153,9 @@ fn play_file(path: &std::path::Path) -> Result<(Capture, DeviceStream)> {
             if stopped.load(Ordering::Relaxed) || tx.send(buffer.to_vec()).is_err() {
                 break;
             }
-            thread::sleep(Duration::from_millis(10));
+            if pace == Pace::Live {
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     })?;
     let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());

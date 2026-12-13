@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
-use crate::capture::{self, Source, SourceKind};
+use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{ModelStore, OpusSize};
 use crate::session::{LiveSession, TranslateSettings, Update};
 use crate::transcribe::Tuning;
@@ -73,7 +73,7 @@ impl Form {
             gemma: GemmaSettings { threads: NonZeroU16::new(4).expect("4 is not 0") },
         };
         let source = match &self.play {
-            Some(path) => Source::File(path.clone()),
+            Some(path) => Source::File { path: path.clone(), pace: Pace::Live },
             None => Source::new(self.source, self.device.clone()),
         };
         Ok((source, translate))
