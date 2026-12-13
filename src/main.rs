@@ -175,9 +175,11 @@ fn main() -> std::process::ExitCode {
     #[cfg(target_os = "macos")]
     {
         thread::spawn(move || {
-            let code = report(app(cli));
+            // A panic must end the process too: the main thread never will.
+            // (Printing to a closed pipe, as in `livecap devices | head`, panics.)
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(app(cli))));
             let _ = std::io::stdout().flush();
-            std::process::exit(code);
+            std::process::exit(run.unwrap_or(101));
         });
         translate::serve_main_thread()
     }

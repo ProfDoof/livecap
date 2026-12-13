@@ -3,11 +3,14 @@
 //!
 //! A download that stops partway stays in the staging folder, and the next
 //! attempt continues it where the server allows, which matters for the 8 GB
-//! TranslateGemma file.
+//! TranslateGemma file. Within one attempt, each request may only take
+//! [`REQUEST_BUDGET`]; a download that takes longer carries on with a new
+//! request from where it stopped, so a connection that stalls is given up
+//! on and replaced rather than waited on for ever.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -16,6 +19,13 @@ use anyhow::{Context, Result, bail};
 use sha2::Digest;
 
 use super::catalog::{Offer, Part, Sha256, Unpack};
+
+/// How long one request may spend delivering its body (ureq can only limit
+/// the whole body, not each read). Also the longest a stalled download takes
+/// to notice it was cancelled.
+const REQUEST_BUDGET: Duration = Duration::from_secs(30);
+/// Requests in a row that may deliver nothing before the download gives up.
+const MAX_FRUITLESS: u32 = 5;
 
 /// How far an install has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,19 +181,26 @@ fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, mut meter: Meter) -
             have = 0;
         }
     }
-    let mut request = agent.get(&part.url);
-    if have > 0 {
-        request = request.header("Range", format!("bytes={have}-"));
+    let mut file = if have > 0 { OpenOptions::new().append(true).open(dest)? } else { File::create(dest)? };
+    let mut buf = vec![0; 1 << 16];
+    let mut fruitless = 0;
+    while meter.read < part.bytes {
+        let before = meter.read;
+        let attempt = fetch_from(agent, part, &mut file, &mut meter, &mut buf);
+        if meter.cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled.into());
+        }
+        match attempt {
+            Err(Stop::Fatal(e)) => return Err(e),
+            _ if meter.read > before => fruitless = 0,
+            Err(Stop::Retry(e)) if fruitless + 1 >= MAX_FRUITLESS => return Err(e),
+            Ok(()) if fruitless + 1 >= MAX_FRUITLESS => bail!("the server stopped sending"),
+            _ => {
+                fruitless += 1;
+                std::thread::sleep(Duration::from_secs(u64::from(fruitless)));
+            }
+        }
     }
-    let response = request.call()?;
-    let mut file = if have > 0 && response.status().as_u16() == 206 {
-        OpenOptions::new().append(true).open(dest)?
-    } else {
-        // A fresh start, or the server sent the whole file again.
-        meter.restart();
-        File::create(dest)?
-    };
-    io::copy(&mut meter.reading(response.into_body().into_reader()), &mut file)?;
     file.sync_all()?;
     meter.check(part).inspect_err(|_| {
         // Damaged: start from nothing next time.
@@ -191,22 +208,49 @@ fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, mut meter: Meter) -
     })
 }
 
-/// Downloads a .tar.bz2 archive and unpacks it into `into`, unpacking as it
-/// arrives. It is unpacked into a scratch folder first and checked, and only
-/// then moved into place.
-fn fetch_archive(agent: &ureq::Agent, part: &Part, into: &Path, mut meter: Meter) -> Result<()> {
+/// Why one request ended early.
+enum Stop {
+    /// The network: worth another request from where it stopped.
+    Retry(anyhow::Error),
+    /// Writing the file, or anything else another request will not fix.
+    Fatal(anyhow::Error),
+}
+
+/// One request: appends what it receives, from where the file ends, until
+/// the body ends or the request's budget runs out.
+fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Meter, buf: &mut [u8]) -> Result<(), Stop> {
+    let mut request = agent.get(&part.url).config().timeout_recv_body(Some(REQUEST_BUDGET)).build();
+    if meter.read > 0 {
+        request = request.header("Range", format!("bytes={}-", meter.read));
+    }
+    let response = request.call().map_err(|e| Stop::Retry(e.into()))?;
+    if meter.read > 0 && response.status().as_u16() != 206 {
+        // The server sent the whole file again: start over.
+        meter.restart();
+        file.set_len(0).map_err(|e| Stop::Fatal(e.into()))?;
+    }
+    let mut body = response.into_body().into_reader();
+    loop {
+        let n = meter.reading(&mut body).read(buf).map_err(|e| Stop::Retry(e.into()))?;
+        if n == 0 {
+            return Ok(());
+        }
+        file.write_all(&buf[..n]).map_err(|e| Stop::Fatal(anyhow::Error::from(e).context("could not save the download")))?;
+    }
+}
+
+/// Downloads a .tar.bz2 archive, resumably like any file, then unpacks it
+/// into `into` once it is checked.
+fn fetch_archive(agent: &ureq::Agent, part: &Part, into: &Path, meter: Meter) -> Result<()> {
+    let name = part.url.rsplit('/').next().unwrap_or("archive.tar.bz2");
+    let archive = into.join(format!(".{name}"));
+    fetch_file(agent, part, &archive, meter)?;
     let scratch = into.join(".unpacking");
     remove(&scratch)?;
     fs::create_dir_all(&scratch)?;
-    let response = agent.get(&part.url).call()?;
-    let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(meter.reading(response.into_body().into_reader())));
-    archive.unpack(&scratch).context("could not unpack the archive")?;
-    // Read whatever follows the last file, so the digest covers it all.
-    io::copy(&mut archive.into_inner().into_inner(), &mut io::sink())?;
-    if let Err(e) = meter.check(part) {
-        let _ = fs::remove_dir_all(&scratch);
-        return Err(e);
-    }
+    tar::Archive::new(bzip2::read::BzDecoder::new(File::open(&archive)?))
+        .unpack(&scratch)
+        .context("could not unpack the archive")?;
     for entry in fs::read_dir(&scratch)? {
         let entry = entry?;
         let dest = into.join(entry.file_name());
@@ -214,5 +258,6 @@ fn fetch_archive(agent: &ureq::Agent, part: &Part, into: &Path, mut meter: Meter
         fs::rename(entry.path(), dest)?;
     }
     fs::remove_dir(&scratch)?;
+    fs::remove_file(&archive)?;
     Ok(())
 }
