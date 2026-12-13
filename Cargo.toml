@@ -31,7 +31,7 @@ ct2rs = { version = "0.12.0", default-features = false, features = ["accelerate"
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["metal"] }
 # To reach the native window for settings winit does not offer (see gui.rs).
 raw-window-handle = "0.6.2"
-# The same winit eframe uses, for macOS-only event loop settings (see gui.rs).
+# The same winit eframe uses, to make the app an accessory app (see gui.rs).
 winit = "0.30.13"
 
 [target.'cfg(target_os = "windows")'.dependencies]

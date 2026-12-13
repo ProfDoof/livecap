@@ -1,13 +1,120 @@
-// Window tweaks AppKit offers but winit does not.
+// Spaces and the menu bar: AppKit features winit does not offer. Call
+// everything here on the main thread.
 
 import AppKit
 
-/// Shows the window holding `view` on every Space, and over full-screen apps,
-/// so captions stay visible wherever the user goes. Only takes effect for an
-/// accessory app (see gui.rs). Call on the main thread.
-@_cdecl("livecap_show_on_all_spaces")
-public func livecapShowOnAllSpaces(_ view: UnsafeMutableRawPointer) {
-    let view = Unmanaged<NSView>.fromOpaque(view).takeUnretainedValue()
-    view.window?.collectionBehavior.formUnion([.canJoinAllSpaces, .fullScreenAuxiliary])
+/// Puts the window holding `view` on every Space, or on one. Both include
+/// full-screen apps' Spaces. Following the user onto every Space only works
+/// for an accessory app.
+@_cdecl("livecap_set_all_spaces")
+public func livecapSetAllSpaces(_ view: UnsafeMutableRawPointer, _ all: Bool) {
+    guard let window = window(of: view) else { return }
+    window.collectionBehavior.insert(.fullScreenAuxiliary)
+    if all {
+        window.collectionBehavior.insert(.canJoinAllSpaces)
+    } else {
+        window.collectionBehavior.remove(.canJoinAllSpaces)
+    }
+    reshow(window)
 }
 
+/// Brings the window to the Space the user is on, in front.
+@_cdecl("livecap_move_here")
+public func livecapMoveHere(_ view: UnsafeMutableRawPointer) {
+    guard let window = window(of: view) else { return }
+    reshow(window)
+    NSApp.activate()
+    window.makeKey()
+}
+
+/// Takes the window off screen and puts it straight back. macOS applies
+/// Spaces settings only when a window comes on screen, and a window coming
+/// on screen lands on the Space the user is looking at.
+private func reshow(_ window: NSWindow) {
+    guard window.isVisible else { return }
+    window.orderOut(nil)
+    window.orderFrontRegardless()
+}
+
+/// Shows the window, in front and on the Space the user is on, or hides it.
+@_cdecl("livecap_set_shown")
+public func livecapSetShown(_ view: UnsafeMutableRawPointer, _ shown: Bool) {
+    guard let window = window(of: view) else { return }
+    if shown {
+        window.orderFrontRegardless()
+        NSApp.activate()
+        window.makeKey()
+    } else {
+        window.orderOut(nil)
+    }
+}
+
+private func window(of view: UnsafeMutableRawPointer) -> NSWindow? {
+    Unmanaged<NSView>.fromOpaque(view).takeUnretainedValue().window
+}
+
+/// What a menu bar item asks for. The numbers are shared with gui.rs.
+private enum MenuAction: Int32 {
+    case toggleCaptions = 1
+    case moveHere = 2
+    case toggleAllSpaces = 3
+    case settings = 4
+    case quit = 5
+}
+
+/// The menu bar icon and its menu. Clicks are passed to Rust as action numbers.
+private final class MenuBar: NSObject {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    let callback: @convention(c) (Int32) -> Void
+    let toggleCaptions = NSMenuItem(title: "Start Captions", action: nil, keyEquivalent: "")
+    let allSpaces = NSMenuItem(title: "Show on Every Space", action: nil, keyEquivalent: "")
+
+    init(_ callback: @escaping @convention(c) (Int32) -> Void) {
+        self.callback = callback
+        super.init()
+        let menu = NSMenu()
+        add(toggleCaptions, .toggleCaptions, to: menu)
+        add(NSMenuItem(title: "Move Window to This Space", action: nil, keyEquivalent: ""), .moveHere, to: menu)
+        add(allSpaces, .toggleAllSpaces, to: menu)
+        menu.addItem(.separator())
+        add(NSMenuItem(title: "Settings…", action: nil, keyEquivalent: ","), .settings, to: menu)
+        menu.addItem(.separator())
+        add(NSMenuItem(title: "Quit livecap", action: nil, keyEquivalent: "q"), .quit, to: menu)
+        item.menu = menu
+        update(running: false, allSpaces: false)
+    }
+
+    private func add(_ entry: NSMenuItem, _ action: MenuAction, to menu: NSMenu) {
+        entry.target = self
+        entry.action = #selector(clicked(_:))
+        entry.tag = Int(action.rawValue)
+        menu.addItem(entry)
+    }
+
+    @objc func clicked(_ sender: NSMenuItem) {
+        callback(Int32(sender.tag))
+    }
+
+    func update(running: Bool, allSpaces on: Bool) {
+        toggleCaptions.title = running ? "Stop Captions" : "Start Captions"
+        allSpaces.state = on ? .on : .off
+        let symbol = running ? "captions.bubble.fill" : "captions.bubble"
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "livecap")
+        image?.isTemplate = true  // drawn in the menu bar's own colour
+        item.button?.image = image
+    }
+}
+
+private var menuBar: MenuBar?
+
+/// Adds the menu bar icon. `callback` receives a `MenuAction` number per click.
+@_cdecl("livecap_menu_bar_install")
+public func livecapMenuBarInstall(_ callback: @escaping @convention(c) (Int32) -> Void) {
+    menuBar = MenuBar(callback)
+}
+
+/// Shows whether captions are running and where the window lives.
+@_cdecl("livecap_menu_bar_update")
+public func livecapMenuBarUpdate(_ running: Bool, _ allSpaces: Bool) {
+    menuBar?.update(running: running, allSpaces: allSpaces)
+}

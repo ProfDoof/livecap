@@ -84,6 +84,9 @@ struct Look {
     opacity: f32,
     show_original: bool,
     always_on_top: bool,
+    /// Follow the user onto every Space, or stay on one.
+    #[cfg(target_os = "macos")]
+    all_spaces: bool,
 }
 
 /// A session that has been started and not yet reported that it stopped.
@@ -113,13 +116,25 @@ struct App {
     /// Notes and the last error, shown under the toolbar.
     messages: Vec<String>,
     show_settings: bool,
+    /// The Spaces setting the window was last given; `None` before the first frame.
+    #[cfg(target_os = "macos")]
+    spaces_applied: Option<bool>,
+    /// What the menu bar menu last showed: (running, every Space).
+    #[cfg(target_os = "macos")]
+    menu_shown: Option<(bool, bool)>,
+    /// Whether the window was last shown or hidden; `None` before the first frame.
+    #[cfg(target_os = "macos")]
+    window_shown: Option<bool>,
+    /// Quit was chosen from the menu bar, so closing the window must not be stopped.
+    #[cfg(target_os = "macos")]
+    quitting: bool,
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         #[cfg(target_os = "macos")]
-        macos::show_on_all_spaces(cc);
+        macos::install_menu_bar(&cc.egui_ctx);
         let form = Form {
             play,
             source: SourceKind::System,
@@ -134,7 +149,22 @@ impl App {
         let mut app = Self {
             store,
             form,
-            look: Look { font_size: 22.0, opacity: 0.75, show_original: true, always_on_top: true },
+            look: Look {
+                font_size: 22.0,
+                opacity: 0.75,
+                show_original: true,
+                always_on_top: true,
+                #[cfg(target_os = "macos")]
+                all_spaces: false,
+            },
+            #[cfg(target_os = "macos")]
+            spaces_applied: None,
+            #[cfg(target_os = "macos")]
+            menu_shown: None,
+            #[cfg(target_os = "macos")]
+            window_shown: None,
+            #[cfg(target_os = "macos")]
+            quitting: false,
             devices: Vec::new(),
             active: None,
             transcript: Transcript::new(KEEP_LINES),
@@ -216,12 +246,63 @@ impl App {
                 }
                 Update::Failed(e) => {
                     self.messages.push(e);
+                    // Keeps the window open (see `menu_bar`) so the error is seen.
+                    self.show_settings = true;
                     ended = true;
                 }
             }
         }
         if ended {
             self.active = None;
+        }
+    }
+
+    /// Acts on menu bar clicks, and keeps the menu and window in step with the settings.
+    #[cfg(target_os = "macos")]
+    fn menu_bar(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use macos::MenuAction;
+        for action in macos::take_menu_actions() {
+            match action {
+                MenuAction::ToggleCaptions => match &self.active {
+                    None => self.start(ctx),
+                    Some(Active { session: Some(_), .. }) => self.stop(),
+                    Some(Active { session: None, .. }) => {} // already stopping
+                },
+                MenuAction::MoveHere => macos::move_here(frame),
+                MenuAction::ToggleAllSpaces => self.look.all_spaces = !self.look.all_spaces,
+                MenuAction::Settings => {
+                    self.show_settings = true;
+                    macos::move_here(frame);
+                }
+                MenuAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // The window's close button puts the app away rather than quitting it:
+        // it stops captions and closes settings, which hides the window below.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.stop();
+            self.show_settings = false;
+        }
+        let all = self.look.all_spaces;
+        if self.spaces_applied != Some(all) {
+            macos::set_all_spaces(frame, all);
+            self.spaces_applied = Some(all);
+        }
+        let shown = (self.active.as_ref().is_some_and(|a| a.session.is_some()), all);
+        if self.menu_shown != Some(shown) {
+            macos::update_menu_bar(shown.0, shown.1);
+            self.menu_shown = Some(shown);
+        }
+        // With the menu bar icon to bring it back, the window only needs to be
+        // seen while there are captions to show or settings to change.
+        let wanted = self.active.is_some() || self.show_settings;
+        if self.window_shown != Some(wanted) {
+            macos::set_shown(frame, wanted);
+            self.window_shown = Some(wanted);
         }
     }
 
@@ -334,6 +415,9 @@ impl App {
                 if self.look.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
         }
+        #[cfg(target_os = "macos")]
+        ui.checkbox(&mut self.look.all_spaces, "Show on every Space")
+            .on_hover_text("Follow you to every desktop. Otherwise, use the menu bar icon to bring it to you.");
     }
 
     fn captions(&self, ui: &mut egui::Ui) {
@@ -401,8 +485,18 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Everything that is not drawing. eframe runs this even while the window
+    /// is on another Space or covered, when `ui` is skipped, so menu bar
+    /// clicks and captions are handled at once rather than when it is next seen.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_updates();
+        #[cfg(target_os = "macos")]
+        self.menu_bar(ctx, frame);
+        #[cfg(not(target_os = "macos"))]
+        let _ = (ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let alpha = (self.look.opacity * 255.0).round() as u8;
         let background = Color32::from_black_alpha(alpha);
 
@@ -436,30 +530,100 @@ impl eframe::App for App {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    //! The menu bar icon and Spaces, through swift/Window.swift. AppKit wants
+    //! all of this on the main thread, where eframe runs the app.
+
+    use std::sync::{Mutex, OnceLock};
+
+    use eframe::egui;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     unsafe extern "C" {
-        /// In swift/Window.swift.
-        fn livecap_show_on_all_spaces(view: *mut std::ffi::c_void);
+        fn livecap_set_all_spaces(view: *mut std::ffi::c_void, all: bool);
+        fn livecap_move_here(view: *mut std::ffi::c_void);
+        fn livecap_set_shown(view: *mut std::ffi::c_void, shown: bool);
+        fn livecap_menu_bar_install(callback: extern "C" fn(i32));
+        fn livecap_menu_bar_update(running: bool, all_spaces: bool);
     }
 
-    /// An accessory app, like most overlays: no Dock icon or menu bar. macOS
-    /// only lets an accessory app's windows follow the user onto every Space
-    /// and over full-screen apps.
+    /// A menu bar menu choice. The numbers match `MenuAction` in Window.swift.
+    #[derive(Clone, Copy, Debug)]
+    pub enum MenuAction {
+        ToggleCaptions,
+        MoveHere,
+        ToggleAllSpaces,
+        Settings,
+        Quit,
+    }
+
+    impl MenuAction {
+        fn from_swift(n: i32) -> Option<Self> {
+            Some(match n {
+                1 => Self::ToggleCaptions,
+                2 => Self::MoveHere,
+                3 => Self::ToggleAllSpaces,
+                4 => Self::Settings,
+                5 => Self::Quit,
+                _ => return None,
+            })
+        }
+    }
+
+    static ACTIONS: Mutex<Vec<MenuAction>> = Mutex::new(Vec::new());
+    static REPAINT: OnceLock<egui::Context> = OnceLock::new();
+
+    extern "C" fn menu_clicked(n: i32) {
+        if let Some(action) = MenuAction::from_swift(n) {
+            ACTIONS.lock().unwrap().push(action);
+            if let Some(ctx) = REPAINT.get() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// No Dock icon or app menu, like most overlays: the menu bar icon stands
+    /// in for them. macOS only lets an accessory app follow the user onto
+    /// every Space and over full-screen apps.
     pub fn accessory_app(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
         use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
         builder.with_activation_policy(ActivationPolicy::Accessory);
     }
 
-    /// Keeps the window on every Space and over full-screen apps; winit can
-    /// float a window but not that. Runs on the main thread, as AppKit needs.
-    pub fn show_on_all_spaces(cc: &eframe::CreationContext<'_>) {
-        if let Ok(handle) = cc.window_handle()
+    pub fn install_menu_bar(ctx: &egui::Context) {
+        let _ = REPAINT.set(ctx.clone());
+        // SAFETY: called on the main thread; the callback lives for the whole program.
+        unsafe { livecap_menu_bar_install(menu_clicked) }
+    }
+
+    /// Menu choices made since the last call, oldest first.
+    pub fn take_menu_actions() -> Vec<MenuAction> {
+        std::mem::take(&mut *ACTIONS.lock().unwrap())
+    }
+
+    pub fn update_menu_bar(running: bool, all_spaces: bool) {
+        // SAFETY: called on the main thread.
+        unsafe { livecap_menu_bar_update(running, all_spaces) }
+    }
+
+    pub fn set_all_spaces(frame: &eframe::Frame, all: bool) {
+        with_view(frame, |view| unsafe { livecap_set_all_spaces(view, all) });
+    }
+
+    pub fn set_shown(frame: &eframe::Frame, shown: bool) {
+        with_view(frame, |view| unsafe { livecap_set_shown(view, shown) });
+    }
+
+    pub fn move_here(frame: &eframe::Frame) {
+        with_view(frame, |view| unsafe { livecap_move_here(view) });
+    }
+
+    /// Runs `f` with the window's NSView. SAFETY for callers: the pointer
+    /// names a live NSView of our window, and this is the main thread.
+    fn with_view(frame: &eframe::Frame, f: impl FnOnce(*mut std::ffi::c_void)) {
+        if let Ok(handle) = frame.window_handle()
             && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
         {
-            // SAFETY: the handle names a live NSView of our window, and this is
-            // the main thread (eframe calls the app's constructor there).
-            unsafe { livecap_show_on_all_spaces(appkit.ns_view.as_ptr()) }
+            f(appkit.ns_view.as_ptr());
         }
     }
 }
