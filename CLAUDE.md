@@ -1,0 +1,133 @@
+# livecap
+
+On-device live captions and translation of system audio or a microphone, in
+Rust, for macOS (Apple silicon) and Windows. It replaces Transcrybe, a paid
+closed-source Mac app. Latency matters most, then translation quality.
+Everything runs offline once models are downloaded.
+
+## How we work
+
+- **Rust only, with invariants in the types.** Model files are only reachable
+  through values made by checking that they exist, captions are never empty,
+  and 16 kHz audio only comes from the conditioner. Prefer a type that cannot
+  hold a bad value over a runtime check. No Python prototypes. The one Python
+  file, `tools/publish_opus_mt.py`, wraps CTranslate2's converter, which is
+  Python-only, and only the maintainer runs it.
+- **No Docker.** The app needs native audio APIs.
+- **Stacked PRs** with the `gh stack` extension (`gh extension install
+  github/gh-stack`). Bottom to top:
+
+  | Branch | Contents |
+  |---|---|
+  | `feature/livecap` | pipeline, translators, models |
+  | `feature/gui` | caption window, menu bar, Models panel |
+  | `feature/settings` | settings remembered between launches |
+  | `feature/packaging` | installers |
+
+  Make a change on the lowest branch it belongs to, commit there, then run
+  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Translator
+  fixes belong on `feature/livecap`.
+- **GitHub Actions:** workflows run only on `v*` tags or by hand
+  (`workflow_dispatch`), to save Actions minutes. Never add `push` or
+  `pull_request` triggers. Builds and installers are made locally.
+- **No Claude co-author lines** in commits or PR descriptions.
+- **The repository uses SHA-256 object IDs**, as does github.com/ProfDoof/livecap.
+  `actions/checkout` cannot fetch it, so workflows check out with plain git.
+- **Before merging**, the whole stack gets a code review to clean up odd design
+  decisions.
+
+## Building
+
+- **macOS:** `cargo build --release`. build.rs compiles the Swift files in
+  `swift/` (Apple Translation; in the GUI layer, also window and menu bar
+  helpers).
+- **Windows:** you need these installed:
+  - Visual Studio Build Tools, with the "Desktop development with C++" workload
+  - CMake
+  - the Vulkan SDK (for llama.cpp's GPU backend)
+
+  Intel oneAPI is not needed: ct2rs downloads MKL and builds oneDNN itself. No
+  CUDA, because the PC has an AMD Radeon RX 7900 XT with 20 GB.
+- **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
+  SentencePiece bundle different protobuf versions, which clash when both are
+  static. build.rs adds an `@executable_path` rpath for the dylibs.
+- **Installers** (packaging layer): `cargo install cargo-packager --locked`,
+  then:
+  - macOS: `cargo packager --release --formats dmg`
+  - Windows: `cargo packager --release --formats nsis`
+
+  The Mac app is ad-hoc signed with the hardened runtime, so
+  `packaging/entitlements.plist` must disable library validation and allow
+  audio input.
+
+## Models
+
+`livecap models list | add | remove` takes these names:
+
+- `speech`: Parakeet TDT 0.6B v3 and Silero VAD
+- `translategemma`: 8.4 GB
+- Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
+
+The GUI's Models section does the same.
+
+- Opus-MT models are pre-converted (int8) at
+  huggingface.co/ProfDoof101/livecap-opus-mt-ct2: 156 models, with a
+  `catalog.json` giving each file's size and SHA-256. The pairs are English
+  into every single language, and into English from the 25 languages Parakeet
+  hears.
+- `uv run tools/publish_opus_mt.py convert`, then `upload
+  ProfDoof101/livecap-opus-mt-ct2`, rebuilds and republishes them.
+  Conversions must run in separate processes; threads break PyTorch's model
+  loading.
+- Some models write several languages and need a target token, such as
+  `>>por<<`. The token comes from `TARGET_TOKENS` in `src/translate/opus_mt.rs`,
+  and the Python script keeps a copy of that table: change both together.
+- Downloads go to a staging folder, are checked against their SHA-256, and are
+  only then moved into place. Stopped downloads resume with HTTP range
+  requests.
+
+## Translation engines and defaults
+
+Speed was measured on an M5 MacBook, for one sentence into one language:
+
+| Engine | Time | Quality |
+|---|---|---|
+| Opus-MT base | 30–120 ms | literal |
+| Opus-MT big | 80–245 ms | much better, still literal on idioms |
+| Apple Translation | 0.3–1.5 s | good on idioms; macOS 26+ |
+| TranslateGemma 12B | 1.1–2.4 s | best; handles idioms; limited by memory bandwidth on the Mac |
+
+The defaults: Opus-MT big translates partials (speech still in progress). For
+finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
+
+## Lessons learned
+
+- **Apple Translation** deadlocks if the main thread blocks on it. On macOS
+  the command line runs on a spawned thread and the main thread calls
+  `dispatchMain()`.
+- **TranslateGemma:** the llama.cpp model must be freed before exit. A leaked
+  model aborts during Metal cleanup (GGML_ASSERT rsets).
+- **macOS window, in the GUI layer:**
+  - The app is a menu bar (accessory) app, so it can follow the user across
+    Spaces.
+  - A Spaces change only takes effect when the window is re-ordered
+    (orderOut, then orderFrontRegardless).
+  - Work other than drawing belongs in eframe's `logic()`, because `ui()` is
+    skipped while the window is on another Space.
+- **Product decisions (macOS):**
+  - It shows on one Space by default, with a setting for every Space.
+  - The window is hidden unless captions are running or settings are open.
+  - The close button stops captions and hides the window; Quit is in the menu
+    bar.
+
+## Open work
+
+- The first Windows build, translator fixes there, and TranslateGemma speed on
+  the 7900 XT.
+- Live system-audio capture has been tested only with recordings so far.
+- A Windows tray icon. Until then the window stays visible, and closing it
+  quits.
+- A scheduled or manual Actions job that rebuilds the Opus-MT conversions when
+  Helsinki-NLP updates its models. It would record each source repo's commit
+  in `catalog.json` and convert only the models that changed.
+- A code review of the stack before merging.
