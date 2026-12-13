@@ -29,7 +29,7 @@ use crate::caption::{Final, Partial, Text};
 use crate::models::{ModelStore, OpusSize};
 
 /// A language code such as `en`, `fr` or `zh-Hans`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Lang(String);
 
 impl FromStr for Lang {
@@ -88,7 +88,7 @@ pub fn open(engine: Engine, store: &ModelStore, from: &Lang, to: &Lang, opus: Op
     Ok(match engine {
         #[cfg(target_os = "macos")]
         Engine::Apple => Box::new(apple::AppleTranslator::open(from, to)?),
-        Engine::OpusMt => Box::new(opus_mt::OpusMt::open(&store.opus_mt(opus.size, from, to)?, opus.threads)?),
+        Engine::OpusMt => Box::new(opus_mt::OpusMt::open(&store.opus_mt(opus.size, from, to)?, to, opus.threads)?),
         Engine::Gemma => Box::new(gemma::Gemma::open(&store.translategemma()?, from, to, 4)?),
     })
 }

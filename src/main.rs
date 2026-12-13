@@ -20,7 +20,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, bounded, unbounded};
 use audio::{Channels, Conditioner, DeviceFormat, SampleRate};
 use capture::{DeviceStream, Source};
 use caption::{Caption, Partial, Text};
-use models::{ModelStore, OpusSize};
+use models::{Model, ModelStore, OpusSize};
 use transcribe::{Transcriber, Tuning};
 use translate::{Engine, Lanes, Lang, OpusSettings, Translation, Worker};
 
@@ -36,23 +36,32 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
-enum Command {
-    /// Download the speech models (about 490 MB).
-    FetchModels,
-    /// Download and convert Opus-MT translation models (about 230 MB per pair, 80 MB for base). Needs uv.
-    FetchTranslation {
-        /// Language being spoken.
-        #[arg(long, default_value = "en")]
-        from: Lang,
-        /// Languages to translate into, comma-separated.
-        #[arg(long, value_delimiter = ',', required = true)]
-        to: Vec<Lang>,
-        /// Model size.
-        #[arg(long, value_enum, default_value_t = OpusSize::Big)]
-        opus_size: OpusSize,
+enum ModelsCommand {
+    /// List the installed models and those that can be downloaded.
+    List {
+        /// Only models that translate from or into this language.
+        #[arg(long)]
+        lang: Option<Lang>,
     },
-    /// Download TranslateGemma 12B (8.4 GB), the GPU translator.
-    FetchGemma,
+    /// Download models. Captions need `speech`; the translators are
+    /// `translategemma` and Opus-MT models such as `opus-mt-tc-big-en-fr`
+    /// (better) or `opus-mt-en-fr` (faster).
+    Add {
+        #[arg(required = true)]
+        models: Vec<Model>,
+    },
+    /// Delete downloaded models.
+    Remove {
+        #[arg(required = true)]
+        models: Vec<Model>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List, download or delete models.
+    #[command(subcommand)]
+    Models(ModelsCommand),
     /// List audio devices.
     Devices,
     /// Caption live audio.
@@ -175,6 +184,68 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(report(app(cli)) as u8)
 }
 
+fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
+    let mb = |bytes: u64| format!("{} MB", bytes.div_ceil(1_000_000));
+    match command {
+        ModelsCommand::List { lang } => {
+            let catalog = store.refresh_catalog().unwrap_or_else(|e| {
+                eprintln!("Could not get the latest list of models ({e:#}); showing the saved one.");
+                store.catalog()
+            });
+            let shown = |model: &Model| match (model, &lang) {
+                (Model::OpusMt(p), Some(l)) => &p.from == l || &p.to == l,
+                _ => true,
+            };
+            println!("Installed, in {}:", store.root().display());
+            for model in store.installed_models().iter().filter(|m| shown(m)) {
+                println!("  {model}");
+            }
+            println!("Available:");
+            for offer in catalog.offers().iter().filter(|o| shown(&o.model) && !store.is_installed(&o.model)) {
+                println!("  {:<28} {:>9}", offer.model, mb(offer.bytes));
+            }
+            Ok(())
+        }
+        ModelsCommand::Add { models } => {
+            let needs_list = models.iter().any(|m| matches!(m, Model::OpusMt(_)));
+            let catalog = if needs_list { store.refresh_catalog()? } else { store.catalog() };
+            // Ctrl-C stops cleanly, keeping what was downloaded for next time.
+            let cancel = Arc::new(AtomicBool::new(false));
+            let on_ctrl_c = Arc::clone(&cancel);
+            ctrlc::set_handler(move || on_ctrl_c.store(true, Ordering::Relaxed))?;
+            for model in &models {
+                let offer = catalog
+                    .find(model)
+                    .ok_or_else(|| anyhow!("{model} cannot be downloaded; see `livecap models list`"))?;
+                let mut last = None;
+                let installed = store.install(offer, &cancel, &mut |p| {
+                    let pct = p.done * 100 / p.total.max(1);
+                    if last != Some(pct) {
+                        last = Some(pct);
+                        eprint!("\r{model}: {pct}% of {}", mb(p.total));
+                    }
+                });
+                if let Err(e) = installed {
+                    eprintln!();
+                    if e.is::<models::Cancelled>() {
+                        return Err(anyhow!("stopped; run the same command again to continue the download"));
+                    }
+                    return Err(e);
+                }
+                eprintln!("\r{model}: installed ({})      ", mb(offer.bytes));
+            }
+            Ok(())
+        }
+        ModelsCommand::Remove { models } => {
+            for model in &models {
+                store.remove(model)?;
+                println!("Deleted {model}");
+            }
+            Ok(())
+        }
+    }
+}
+
 fn report(result: Result<()>) -> i32 {
     match result {
         Ok(()) => 0,
@@ -189,23 +260,7 @@ fn app(cli: Cli) -> Result<()> {
     let store = ModelStore::new(cli.models_dir)?;
 
     match cli.command {
-        Command::FetchModels => {
-            store.fetch()?;
-            println!("Models are in {}", store.root().display());
-            Ok(())
-        }
-        Command::FetchTranslation { from, to, opus_size } => {
-            for to in &to {
-                let model = store.fetch_opus_mt(opus_size, &from, to)?;
-                println!("Installed {}", model.dir.display());
-            }
-            Ok(())
-        }
-        Command::FetchGemma => {
-            let model = store.fetch_translategemma()?;
-            println!("Installed {}", model.gguf.display());
-            Ok(())
-        }
+        Command::Models(command) => manage_models(&store, command),
         Command::Devices => capture::list_devices(),
         Command::Run { source, device, translate, tuning } => {
             let source = match source {
