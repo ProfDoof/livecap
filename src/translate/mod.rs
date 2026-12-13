@@ -158,6 +158,36 @@ pub enum Engine {
     Gemma,
 }
 
+/// Whether, and with which engine, speech still in progress is translated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Partials {
+    /// Only settled captions are translated.
+    Off,
+    /// Opus-MT where its model is installed, otherwise the engine for finals.
+    #[default]
+    Auto,
+    /// This engine.
+    With(Engine),
+}
+
+/// `off`, `auto`, or an engine's name, as on the command line.
+impl FromStr for Partials {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        use clap::ValueEnum;
+        match s {
+            "off" => Ok(Self::Off),
+            "auto" => Ok(Self::Auto),
+            _ => Engine::from_str(s, true).map(Self::With).map_err(|_| {
+                let engines: Vec<_> =
+                    Engine::value_variants().iter().filter_map(|e| Some(e.to_possible_value()?.get_name().to_owned())).collect();
+                format!("{s:?} is not off, auto, or an engine ({})", engines.join(", "))
+            }),
+        }
+    }
+}
+
 /// Opens a translator for a pair, failing now rather than mid-session if the
 /// pair cannot be translated.
 pub fn open(
@@ -366,6 +396,14 @@ mod tests {
         assert_eq!(lang("pt-br"), "pt-BR");
         assert_eq!(lang("es-419"), "es-419");
         assert_eq!(lang("sr-latn-RS"), "sr-Latn-RS");
+    }
+
+    #[test]
+    fn partials_parse_from_off_auto_or_an_engine() {
+        assert_eq!("off".parse(), Ok(Partials::Off));
+        assert_eq!("auto".parse(), Ok(Partials::Auto));
+        assert_eq!("opus-mt".parse(), Ok(Partials::With(Engine::OpusMt)));
+        assert!("fast".parse::<Partials>().is_err());
     }
 
     #[test]

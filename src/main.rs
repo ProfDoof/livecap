@@ -23,7 +23,7 @@ use capture::{DeviceStream, Source};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Transcriber, Tuning};
-use translate::{Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Translation, Worker};
+use translate::{Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
 
 #[derive(Parser)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
@@ -107,16 +107,15 @@ struct TranslateArgs {
     /// Language being spoken.
     #[arg(long, default_value = "en")]
     from: Lang,
-    /// Translate only settled captions, not the guess shown while someone is still speaking.
-    #[arg(long)]
-    finals_only: bool,
+
     /// Translation engine for settled captions.
     #[arg(long, value_enum, default_value_t = default_engine())]
     engine: Engine,
-    /// Translation engine for the guesses shown while someone is still speaking.
-    /// Default: opus-mt where its model is installed, otherwise the same as --engine.
-    #[arg(long, value_enum)]
-    partial_engine: Option<Engine>,
+    /// How to translate the guesses shown while someone is still speaking:
+    /// off, auto (opus-mt where its model is installed, otherwise the same as
+    /// --engine), or an engine's name.
+    #[arg(long, default_value = "auto")]
+    partials: Partials,
     /// CPU threads per language for Opus-MT.
     #[arg(long, default_value = "2")]
     translate_threads: NonZeroU16,
@@ -305,12 +304,12 @@ fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -
             let engine = translate.engine;
             let finals = open(engine, &pair)?;
             let to = pair.to();
-            let lanes = match translate.partial_engine {
-                _ if translate.finals_only => Lanes::One(finals),
-                Some(partial) if partial == engine => Lanes::One(finals),
-                Some(partial) => Lanes::Split { finals, partials: open(partial, &pair)? },
-                None if engine == Engine::OpusMt => Lanes::One(finals),
-                None => match open(Engine::OpusMt, &pair) {
+            let lanes = match translate.partials {
+                Partials::Off => Lanes::One(finals),
+                Partials::With(partial) if partial == engine => Lanes::One(finals),
+                Partials::With(partial) => Lanes::Split { finals, partials: open(partial, &pair)? },
+                Partials::Auto if engine == Engine::OpusMt => Lanes::One(finals),
+                Partials::Auto => match open(Engine::OpusMt, &pair) {
                     Ok(partials) => Lanes::Split { finals, partials },
                     Err(e) => {
                         eprintln!("Note: {to} partials will use the same engine as finals. {e:#}");
@@ -323,7 +322,7 @@ fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -
         .collect::<Result<_>>()?;
     eprintln!("Loading models…");
     let transcriber = Transcriber::new(&installed, &tuning.tuning())?;
-    Ok(Prepared { transcriber, translators, translate_partials: !translate.finals_only })
+    Ok(Prepared { transcriber, translators, translate_partials: translate.partials != Partials::Off })
 }
 
 enum Event {
