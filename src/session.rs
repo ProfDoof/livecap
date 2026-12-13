@@ -1,6 +1,7 @@
 //! A captioning session: loading models, then running recognition and
 //! translation on audio. Shared by the command line and the GUI.
 
+use std::num::NonZeroU16;
 use std::thread::{self, JoinHandle};
 
 use anyhow::Result;
@@ -9,7 +10,7 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, never, select, 
 use crate::audio::Conditioner;
 use crate::capture::{self, DeviceStream, Source};
 use crate::caption::Caption;
-use crate::models::ModelStore;
+use crate::models::{ModelStore, OpusSize};
 use crate::transcribe::{Transcriber, Tuning};
 use crate::translate::{self, Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
 
@@ -22,6 +23,53 @@ pub struct TranslateSettings {
     pub partials: Partials,
     pub opus: OpusSettings,
     pub gemma: GemmaSettings,
+}
+
+impl Default for TranslateSettings {
+    /// English, translated into nothing until languages are chosen.
+    fn default() -> Self {
+        let threads = |n| NonZeroU16::new(n).expect("defaults are not 0");
+        Self {
+            languages: Languages::new("en".parse().expect("a valid language code"), []).expect("no targets"),
+            engine: default_engine(),
+            partials: Partials::Auto,
+            opus: OpusSettings { size: OpusSize::Big, threads: threads(2) },
+            gemma: GemmaSettings { threads: threads(4) },
+        }
+    }
+}
+
+/// Translation settings that were each either given (by command-line flags)
+/// or left unset, to be laid over settings from somewhere else.
+#[derive(Clone, Debug, Default)]
+pub struct TranslateOverrides {
+    pub from: Option<Lang>,
+    pub to: Option<Vec<Lang>>,
+    pub engine: Option<Engine>,
+    pub partials: Option<Partials>,
+    pub opus_size: Option<OpusSize>,
+    pub opus_threads: Option<NonZeroU16>,
+    pub gemma_threads: Option<NonZeroU16>,
+}
+
+impl TranslateOverrides {
+    /// `base`, with whatever was given here replacing its value. Fails if
+    /// the languages that result break [`Languages`]' rules, such as a
+    /// target given here that is the spoken language in `base`.
+    pub fn over(&self, base: TranslateSettings) -> Result<TranslateSettings> {
+        let from = self.from.clone().unwrap_or_else(|| base.languages.from().clone());
+        let to = self.to.clone().unwrap_or_else(|| base.languages.to().to_vec());
+        Ok(TranslateSettings {
+            languages: Languages::new(from, to)?,
+            engine: self.engine.unwrap_or(base.engine),
+            partials: self.partials.unwrap_or(base.partials),
+            opus: OpusSettings {
+                size: self.opus_size.unwrap_or(base.opus.size),
+                threads: self.opus_threads.unwrap_or(base.opus.threads),
+            },
+            gemma: GemmaSettings { threads: self.gemma_threads.unwrap_or(base.gemma.threads) },
+        })
+    }
 }
 
 /// The default engine for finals: Apple's on macOS, TranslateGemma elsewhere.
@@ -217,4 +265,44 @@ fn run(
     }
     pipeline.join().map_err(|_| anyhow::anyhow!("transcription thread panicked"))?;
     Ok(dropped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lang(code: &str) -> Lang {
+        code.parse().unwrap()
+    }
+
+    #[test]
+    fn only_given_overrides_replace_the_base() {
+        let base = TranslateSettings {
+            languages: Languages::new(lang("en"), [lang("fr")]).unwrap(),
+            engine: Engine::OpusMt,
+            opus: OpusSettings { size: OpusSize::Base, threads: NonZeroU16::new(3).unwrap() },
+            ..TranslateSettings::default()
+        };
+        let overrides = TranslateOverrides { to: Some(vec![lang("de")]), ..Default::default() };
+        let got = overrides.over(base).unwrap();
+        assert_eq!(got.languages.to(), [lang("de")]);
+        assert_eq!(got.engine, Engine::OpusMt);
+        assert_eq!(got.opus.size, OpusSize::Base);
+        assert_eq!(got.opus.threads.get(), 3);
+    }
+
+    #[test]
+    fn no_overrides_means_defaults() {
+        let got = TranslateOverrides::default().over(TranslateSettings::default()).unwrap();
+        assert_eq!(got.languages.from().as_str(), "en");
+        assert!(got.languages.to().is_empty());
+        assert_eq!(got.engine, default_engine());
+    }
+
+    #[test]
+    fn overrides_cannot_make_the_spoken_language_a_target() {
+        let base = TranslateSettings { languages: Languages::new(lang("en"), [lang("fr")]).unwrap(), ..TranslateSettings::default() };
+        let overrides = TranslateOverrides { from: Some(lang("fr")), ..Default::default() };
+        assert!(overrides.over(base).is_err());
+    }
 }

@@ -15,7 +15,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
-use crate::session::{LiveSession, TranslateSettings, Update};
+use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
@@ -26,8 +26,9 @@ const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
 
 /// Runs the window until it is closed. Must be called on the main thread.
 /// `play` replaces live audio with a WAV file, for trying the app out.
-/// `settings` fills in the settings panel.
-pub fn run(store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Result<()> {
+/// The settings panel starts from the settings saved last time, with
+/// `overrides` from the command line replacing what they give.
+pub fn run(store: ModelStore, overrides: TranslateOverrides, play: Option<PathBuf>) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("livecap")
@@ -39,26 +40,71 @@ pub fn run(store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>
         event_loop_builder: Some(Box::new(macos::accessory_app)),
         ..Default::default()
     };
-    eframe::run_native("livecap", options, Box::new(|cc| Ok(Box::new(App::new(cc, store, settings, play)))))
+    eframe::run_native("livecap", options, Box::new(|cc| Ok(Box::new(App::new(cc, store, &overrides, play)))))
         .map_err(|e| anyhow!("could not open the window: {e}"))
 }
 
+/// Keys in eframe's settings file. Changing what they hold in a way old files
+/// cannot be read as makes those settings fall back to defaults.
+const FORM_KEY: &str = "livecap.form";
+const LOOK_KEY: &str = "livecap.look";
+
 /// The settings as edited in the panel. Checked only when a session starts.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Form {
-    /// A file to play instead of live audio, from the command line.
+    /// A file to play instead of live audio, from the command line. Never saved.
+    #[serde(skip)]
     play: Option<PathBuf>,
     source: SourceKind,
     /// `None` means the system default.
     device: Option<String>,
     /// `None` until one is chosen.
+    #[serde(with = "saved_langs::one")]
     from: Option<Lang>,
+    #[serde(with = "saved_langs::many")]
     to: Vec<Lang>,
     engine: Engine,
     partials: Partials,
     opus_size: OpusSize,
 }
 
+impl Default for Form {
+    fn default() -> Self {
+        let defaults = TranslateSettings::default();
+        Self {
+            play: None,
+            source: SourceKind::System,
+            device: None,
+            from: Some(defaults.languages.from().clone()),
+            to: Vec::new(),
+            engine: defaults.engine,
+            partials: defaults.partials,
+            opus_size: defaults.opus.size,
+        }
+    }
+}
+
 impl Form {
+    /// Replaces whatever the command line gave.
+    fn apply(&mut self, overrides: &TranslateOverrides) {
+        if let Some(from) = &overrides.from {
+            self.from = Some(from.clone());
+        }
+        if let Some(to) = &overrides.to {
+            self.to = to.clone();
+        }
+        if let Some(engine) = overrides.engine {
+            self.engine = engine;
+        }
+        if let Some(partials) = overrides.partials {
+            self.partials = partials;
+        }
+        if let Some(size) = overrides.opus_size {
+            self.opus_size = size;
+        }
+    }
+
     fn validate(&self) -> Result<(Source, TranslateSettings)> {
         let from = self.from.clone().ok_or_else(|| anyhow!("Choose the spoken language first."))?;
         let translate = TranslateSettings {
@@ -77,6 +123,8 @@ impl Form {
 }
 
 /// How the captions look. Can change while a session runs.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Look {
     font_size: f32,
     /// Background opacity, 0 to 1.
@@ -86,6 +134,19 @@ struct Look {
     /// Follow the user onto every Space, or stay on one.
     #[cfg(target_os = "macos")]
     all_spaces: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            font_size: 22.0,
+            opacity: 0.75,
+            show_original: true,
+            always_on_top: true,
+            #[cfg(target_os = "macos")]
+            all_spaces: false,
+        }
+    }
 }
 
 /// A session that has been started and not yet reported that it stopped.
@@ -147,22 +208,26 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Self {
+    /// Settings saved last time, with `overrides` from the command line on top.
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        store: ModelStore,
+        overrides: &TranslateOverrides,
+        play: Option<PathBuf>,
+    ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         #[cfg(target_os = "macos")]
         macos::install_menu_bar(&cc.egui_ctx);
         #[cfg(windows)]
         let tray = windows::Tray::new(&cc.egui_ctx);
-        let form = Form {
-            play,
-            source: SourceKind::System,
-            device: None,
-            from: Some(settings.languages.from().clone()),
-            to: settings.languages.to().to_vec(),
-            engine: settings.engine,
-            partials: settings.partials,
-            opus_size: settings.opus.size,
-        };
+        // Unreadable or missing settings fall back to defaults.
+        let mut form: Form = cc.storage.and_then(|s| eframe::get_value(s, FORM_KEY)).unwrap_or_default();
+        form.apply(overrides);
+        form.play = play;
+        let look: Look = cc.storage.and_then(|s| eframe::get_value(s, LOOK_KEY)).unwrap_or_default();
+        if !look.always_on_top {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        }
         let autostart = form.play.is_some();
         let models = ModelsPanel::new(store.clone(), &cc.egui_ctx);
         let mut app = Self {
@@ -170,14 +235,7 @@ impl App {
             models,
             store,
             form,
-            look: Look {
-                font_size: 22.0,
-                opacity: 0.75,
-                show_original: true,
-                always_on_top: true,
-                #[cfg(target_os = "macos")]
-                all_spaces: false,
-            },
+            look,
             #[cfg(target_os = "macos")]
             spaces_applied: None,
             #[cfg(target_os = "macos")]
@@ -636,6 +694,12 @@ fn engine_choice(ui: &mut egui::Ui, id: &str, engine: &mut Engine) -> egui::Resp
 }
 
 impl eframe::App for App {
+    /// Called by eframe on exit and every so often while running.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, FORM_KEY, &self.form);
+        eframe::set_value(storage, LOOK_KEY, &self.look);
+    }
+
     /// See-through: the panels paint their own, adjustable background.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -710,6 +774,74 @@ impl eframe::App for App {
             if matches!(update, Update::Stopped { .. } | Update::Failed(_)) {
                 break;
             }
+        }
+    }
+}
+
+/// Languages in saved settings, as text: "es", or "fr, es" for several, as
+/// earlier versions saved them, so their settings still load. A code no
+/// longer understood is left out.
+mod saved_langs {
+    use crate::translate::Lang;
+
+    fn parse(text: &str) -> Vec<Lang> {
+        let mut langs: Vec<Lang> = Vec::new();
+        for lang in text.split(',').filter_map(Lang::find) {
+            if !langs.contains(&lang) {
+                langs.push(lang);
+            }
+        }
+        langs
+    }
+
+    pub mod one {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        use crate::translate::Lang;
+
+        pub fn serialize<S: Serializer>(lang: &Option<Lang>, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(lang.as_ref().map_or("", Lang::as_str))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Lang>, D::Error> {
+            Ok(super::parse(&String::deserialize(d)?).into_iter().next())
+        }
+    }
+
+    pub mod many {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        use crate::translate::Lang;
+
+        pub fn serialize<S: Serializer>(langs: &[Lang], s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(&langs.iter().map(Lang::as_str).collect::<Vec<_>>().join(", "))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Lang>, D::Error> {
+            Ok(super::parse(&String::deserialize(d)?))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Saved {
+            #[serde(with = "one")]
+            from: Option<Lang>,
+            #[serde(with = "many")]
+            to: Vec<Lang>,
+        }
+
+        #[test]
+        fn languages_are_saved_as_text_and_bad_codes_are_left_out() {
+            let saved: Saved = serde_json::from_str(r#"{"from": " es", "to": "fr, xx!, de, fr,"}"#).unwrap();
+            assert_eq!(saved.from, Some("es".parse().unwrap()));
+            assert_eq!(saved.to, parse("fr, de"));
+            assert_eq!(serde_json::to_string(&saved).unwrap(), r#"{"from":"es","to":"fr, de"}"#);
+            let none: Saved = serde_json::from_str(r#"{"from": "", "to": ""}"#).unwrap();
+            assert_eq!((none.from, none.to.len()), (None, 0));
         }
     }
 }

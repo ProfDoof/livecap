@@ -24,8 +24,8 @@ use capture::{Pace, Source, SourceKind};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
-use session::{Event, LiveSession, TranslateSettings, Update, default_engine};
-use translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials, Translation};
+use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update};
+use translate::{Engine, Lang, Partials, Translation};
 
 #[derive(Parser)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
@@ -121,43 +121,54 @@ enum CliCommand {
     },
 }
 
+// No clap defaults here: a flag left out must be told apart from one given,
+// so that the window's saved settings fill in only what was not given.
+// Defaults come from `TranslateSettings::default`.
 #[derive(Args)]
 struct TranslateArgs {
     /// Languages to translate into, comma-separated (e.g. fr,es). Default: no translation.
     #[arg(long, value_delimiter = ',')]
     to: Vec<Lang>,
-    /// Language being spoken.
-    #[arg(long, default_value = "en")]
-    from: Lang,
-
-    /// Translation engine for settled captions.
-    #[arg(long, value_enum, default_value_t = default_engine())]
-    engine: Engine,
+    /// Language being spoken. Default: en.
+    #[arg(long)]
+    from: Option<Lang>,
+    /// Translation engine for settled captions. Default: apple on macOS, gemma elsewhere.
+    #[arg(long, value_enum)]
+    engine: Option<Engine>,
     /// How to translate the guesses shown while someone is still speaking:
     /// off, auto (opus-mt where its model is installed, otherwise the same as
-    /// --engine), or an engine's name.
-    #[arg(long, default_value = "auto")]
-    partials: Partials,
-    /// CPU threads per language for Opus-MT.
-    #[arg(long, default_value = "2")]
-    translate_threads: NonZeroU16,
-    /// CPU threads per language for TranslateGemma, which runs mostly on the GPU.
-    #[arg(long, default_value = "4")]
-    gemma_threads: NonZeroU16,
-    /// Opus-MT model size. For a pair with no model in this size, the other.
-    #[arg(long, value_enum, default_value_t = OpusSize::Big)]
-    opus_size: OpusSize,
+    /// --engine), or an engine's name. Default: auto.
+    #[arg(long)]
+    partials: Option<Partials>,
+    /// CPU threads per language for Opus-MT. Default: 2.
+    #[arg(long)]
+    translate_threads: Option<NonZeroU16>,
+    /// CPU threads per language for TranslateGemma, which runs mostly on the GPU. Default: 4.
+    #[arg(long)]
+    gemma_threads: Option<NonZeroU16>,
+    /// Opus-MT model size; for a pair with no model in this size, the other.
+    /// Default: big.
+    #[arg(long, value_enum)]
+    opus_size: Option<OpusSize>,
 }
 
 impl TranslateArgs {
-    fn settings(&self) -> Result<TranslateSettings> {
-        Ok(TranslateSettings {
-            languages: Languages::new(self.from.clone(), self.to.iter().cloned())?,
+    /// Only the flags that were given.
+    fn overrides(&self) -> TranslateOverrides {
+        TranslateOverrides {
+            from: self.from.clone(),
+            to: (!self.to.is_empty()).then(|| self.to.clone()),
             engine: self.engine,
             partials: self.partials,
-            opus: OpusSettings { size: self.opus_size, threads: self.translate_threads },
-            gemma: GemmaSettings { threads: self.gemma_threads },
-        })
+            opus_size: self.opus_size,
+            opus_threads: self.translate_threads,
+            gemma_threads: self.gemma_threads,
+        }
+    }
+
+    /// The flags given, with defaults for the rest.
+    fn settings(&self) -> Result<TranslateSettings> {
+        self.overrides().over(TranslateSettings::default())
     }
 }
 
@@ -212,7 +223,7 @@ fn main() -> std::process::ExitCode {
         Some(Command::Cli(command)) => return run_cli(models_dir, command),
     };
     let GuiArgs { play, translate } = gui;
-    let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.settings()?, play));
+    let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.overrides(), play));
     std::process::ExitCode::from(report(result) as u8)
 }
 

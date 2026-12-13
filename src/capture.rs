@@ -22,7 +22,7 @@ use crate::audio::{Channels, DeviceFormat, SampleRate};
 const QUEUE_CAPACITY: usize = 256;
 
 /// Where audio comes from, without naming a device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 pub enum SourceKind {
     /// What the computer is playing.
     System,

@@ -57,7 +57,7 @@ pub struct SpeechModels {
 }
 
 /// Which Opus-MT model family to use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 pub enum OpusSize {
     /// The original Marian models (about 75M parameters): fastest.
     Base,
