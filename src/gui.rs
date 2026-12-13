@@ -5,6 +5,7 @@
 mod models_panel;
 
 use std::num::NonZeroU16;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
@@ -20,7 +21,7 @@ use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Par
 use models_panel::ModelsPanel;
 
 /// How many settled lines to keep on screen and in memory.
-const KEEP_LINES: usize = 200;
+const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
 
 /// Runs the window until it is closed. Must be called on the main thread.
 /// `play` replaces live audio with a WAV file, for trying the app out.
@@ -94,16 +95,23 @@ struct Look {
 
 /// A session that has been started and not yet reported that it stopped.
 struct Active {
-    /// `None` once stop has been asked for; updates keep arriving until `Stopped`.
-    session: Option<LiveSession>,
     updates: Receiver<Update>,
     status: Status,
 }
 
+/// Where a session is. It holds the session until stop is asked for, so
+/// only a running session can be stopped.
 enum Status {
-    Loading,
-    Listening { device: String },
+    Loading(LiveSession),
+    Listening { session: LiveSession, device: String },
+    /// Stop was asked for; updates keep arriving until `Stopped`.
     Stopping,
+}
+
+impl Status {
+    fn is_running(&self) -> bool {
+        !matches!(self, Self::Stopping)
+    }
 }
 
 struct App {
@@ -216,7 +224,7 @@ impl App {
             Ok(session) => {
                 self.transcript.clear();
                 self.languages = languages;
-                self.active = Some(Active { session: Some(session), updates, status: Status::Loading });
+                self.active = Some(Active { updates, status: Status::Loading(session) });
                 self.show_settings = false;
             }
             Err(e) => self.messages.push(format!("{e:#}")),
@@ -224,11 +232,11 @@ impl App {
     }
 
     fn stop(&mut self) {
-        if let Some(active) = &mut self.active
-            && let Some(session) = active.session.take()
-        {
-            session.stop();
-            active.status = Status::Stopping;
+        if let Some(active) = &mut self.active {
+            match std::mem::replace(&mut active.status, Status::Stopping) {
+                Status::Loading(session) | Status::Listening { session, .. } => session.stop(),
+                Status::Stopping => {}
+            }
         }
     }
 
@@ -240,9 +248,11 @@ impl App {
             match update {
                 Update::Note(note) => self.messages.push(note),
                 Update::Listening { device } => {
-                    if active.session.is_some() {
-                        active.status = Status::Listening { device };
-                    }
+                    // Unless stop was asked for while loading.
+                    active.status = match std::mem::replace(&mut active.status, Status::Stopping) {
+                        Status::Loading(session) => Status::Listening { session, device },
+                        other => other,
+                    };
                 }
                 Update::Event(event) => self.transcript.apply(&event),
                 Update::Stopped { dropped_buffers } => {
@@ -274,8 +284,8 @@ impl App {
             match action {
                 MenuAction::ToggleCaptions => match &self.active {
                     None => self.start(ctx),
-                    Some(Active { session: Some(_), .. }) => self.stop(),
-                    Some(Active { session: None, .. }) => {} // already stopping
+                    Some(Active { status, .. }) if status.is_running() => self.stop(),
+                    Some(_) => {} // already stopping
                 },
                 MenuAction::MoveHere => macos::move_here(frame),
                 MenuAction::ToggleAllSpaces => self.look.all_spaces = !self.look.all_spaces,
@@ -301,7 +311,7 @@ impl App {
             macos::set_all_spaces(frame, all);
             self.spaces_applied = Some(all);
         }
-        let shown = (self.active.as_ref().is_some_and(|a| a.session.is_some()), all);
+        let shown = (self.active.as_ref().is_some_and(|a| a.status.is_running()), all);
         if self.menu_shown != Some(shown) {
             macos::update_menu_bar(shown.0, shown.1);
             self.menu_shown = Some(shown);
@@ -323,12 +333,12 @@ impl App {
                         self.start(ui.ctx());
                     }
                 }
-                Some(Active { session: Some(_), .. }) => {
+                Some(Active { status, .. }) if status.is_running() => {
                     if ui.button("■ Stop").clicked() {
                         self.stop();
                     }
                 }
-                Some(Active { session: None, .. }) => {
+                Some(_) => {
                     ui.add_enabled(false, egui::Button::new("■ Stop"));
                 }
             }
@@ -338,8 +348,8 @@ impl App {
             }
             let status = match self.active.as_ref().map(|a| &a.status) {
                 None => "Stopped".to_owned(),
-                Some(Status::Loading) => "Loading models…".to_owned(),
-                Some(Status::Listening { device }) => format!("Listening to {device}"),
+                Some(Status::Loading(_)) => "Loading models…".to_owned(),
+                Some(Status::Listening { device, .. }) => format!("Listening to {device}"),
                 Some(Status::Stopping) => "Finishing translations…".to_owned(),
             };
             ui.label(RichText::new(status).weak());

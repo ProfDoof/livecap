@@ -5,6 +5,7 @@
 //! still in progress: the newest partial and any translations of it.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::num::NonZeroUsize;
 
 use crate::caption::{Caption, Final, Partial, Text};
 use crate::session::Event;
@@ -26,12 +27,12 @@ pub struct Transcript {
     lines: VecDeque<Line>,
     live: Option<Live>,
     /// The most lines kept; older ones are forgotten.
-    keep: usize,
+    keep: NonZeroUsize,
 }
 
 impl Transcript {
-    pub fn new(keep: usize) -> Self {
-        Self { lines: VecDeque::new(), live: None, keep: keep.max(1) }
+    pub fn new(keep: NonZeroUsize) -> Self {
+        Self { lines: VecDeque::new(), live: None, keep }
     }
 
     pub fn lines(&self) -> impl DoubleEndedIterator<Item = &Line> {
@@ -58,7 +59,7 @@ impl Transcript {
                 // The partial was a guess at this same speech; it is now settled.
                 self.live = None;
                 self.lines.push_back(Line { caption: f.clone(), translations: BTreeMap::new() });
-                while self.lines.len() > self.keep {
+                while self.lines.len() > self.keep.get() {
                     self.lines.pop_front();
                 }
             }
@@ -122,7 +123,7 @@ mod tests {
 
     #[test]
     fn late_translations_find_their_own_line() {
-        let mut tr = Transcript::new(10);
+        let mut tr = Transcript::new(NonZeroUsize::new(10).unwrap());
         let (one, two) = (final_("one", 0), final_("two", 1));
         tr.apply(&Event::Caption(Caption::Final(one.clone())));
         tr.apply(&Event::Caption(Caption::Final(two.clone())));
@@ -137,7 +138,7 @@ mod tests {
 
     #[test]
     fn partial_translations_of_finished_speech_are_ignored() {
-        let mut tr = Transcript::new(10);
+        let mut tr = Transcript::new(NonZeroUsize::new(10).unwrap());
         tr.apply(&partial("hel", 0));
         tr.apply(&Event::Caption(Caption::Final(final_("hello", 0))));
         tr.apply(&partial("wor", 1));
@@ -155,7 +156,7 @@ mod tests {
 
     #[test]
     fn speech_that_ends_without_a_final_stops_showing() {
-        let mut tr = Transcript::new(10);
+        let mut tr = Transcript::new(NonZeroUsize::new(10).unwrap());
         tr.apply(&partial("uh", 0));
         // A later utterance's end leaves the current guess alone.
         tr.apply(&Event::Caption(Caption::Ended(utterance(1))));
@@ -167,7 +168,7 @@ mod tests {
 
     #[test]
     fn keeps_only_the_newest_lines() {
-        let mut tr = Transcript::new(2);
+        let mut tr = Transcript::new(NonZeroUsize::new(2).unwrap());
         for (i, t) in ["a", "b", "c"].iter().enumerate() {
             tr.apply(&Event::Caption(Caption::Final(final_(t, i as u64))));
         }
