@@ -113,6 +113,19 @@ pub struct Tuning {
     pub partial_every: Positive,
 }
 
+impl Default for Tuning {
+    fn default() -> Self {
+        let ms = |ms| Positive::from_millis(NonZeroU64::new(ms).expect("defaults are not 0"));
+        Self {
+            provider: Provider::Cpu,
+            threads: NonZeroU16::new(4).expect("4 is not 0"),
+            min_silence: ms(300),
+            max_speech: PhraseLimit::new(ms(8_000)).expect("8 s is a phrase limit"),
+            partial_every: ms(250),
+        }
+    }
+}
+
 pub struct Transcriber {
     vad: VoiceActivityDetector,
     recognizer: OfflineRecognizer,

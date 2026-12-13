@@ -125,6 +125,14 @@ impl Languages {
         Ok(Self { from, to: targets })
     }
 
+    pub fn from(&self) -> &Lang {
+        &self.from
+    }
+
+    pub fn to(&self) -> &[Lang] {
+        &self.to
+    }
+
     /// One pair for each target.
     pub fn pairs(&self) -> impl Iterator<Item = Pair> + '_ {
         self.to.iter().map(|to| Pair { from: self.from.clone(), to: to.clone() })

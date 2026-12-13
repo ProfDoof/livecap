@@ -1,5 +1,5 @@
-//! On macOS, compiles swift/AppleTranslation.swift into a static library and
-//! links it, along with the Swift runtime and Translation framework it needs.
+//! On macOS, compiles the Swift files in swift/ into a static library and
+//! links it, along with the Swift runtime and the Apple frameworks they use.
 
 use std::env;
 use std::path::PathBuf;
@@ -9,8 +9,10 @@ use std::process::Command;
 /// the Swift code checks at run time.
 const MACOS_MIN: &str = "15.0";
 
+const SWIFT_FILES: &[&str] = &["swift/AppleTranslation.swift", "swift/Window.swift"];
+
 fn main() {
-    println!("cargo:rerun-if-changed=swift/AppleTranslation.swift");
+    println!("cargo:rerun-if-changed=swift");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -27,17 +29,18 @@ fn main() {
         .args(["swiftc", "-emit-library", "-static", "-parse-as-library", "-O", "-swift-version", "5"])
         .args(["-module-name", "LivecapApple"])
         .args(["-target", &format!("{arch}-apple-macos{MACOS_MIN}")])
-        .arg("swift/AppleTranslation.swift")
+        .args(SWIFT_FILES)
         .arg("-o")
         .arg(&lib)
         .status()
         .expect("could not run swiftc; install the Xcode command line tools");
-    assert!(status.success(), "swiftc failed to build swift/AppleTranslation.swift");
+    assert!(status.success(), "swiftc failed to build {SWIFT_FILES:?}");
 
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=LivecapApple");
     println!("cargo:rustc-link-lib=framework=Translation");
     println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=AppKit");
 
     // The Swift runtime: the OS copy in /usr/lib/swift, plus the toolchain's
     // compatibility shims that Swift objects may reference.

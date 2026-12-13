@@ -1,9 +1,12 @@
 mod audio;
 mod capture;
 mod caption;
+mod gui;
 mod models;
 mod narrow_path;
+mod session;
 mod transcribe;
+mod transcript;
 mod translate;
 
 use std::collections::BTreeMap;
@@ -12,29 +15,45 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
-use clap::{Args, Parser, Subcommand, ValueEnum};
-use crossbeam_channel::{Receiver, RecvTimeoutError, bounded, unbounded};
+use clap::{Args, Parser, Subcommand};
+use crossbeam_channel::{bounded, unbounded};
 
-use audio::{Channels, Conditioner, DeviceFormat, SampleRate};
-use capture::{DeviceStream, Source};
+use audio::{Channels, DeviceFormat, SampleRate};
+use capture::{DeviceStream, Source, SourceKind};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
-use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Transcriber, Tuning};
-use translate::{Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
+use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
+use session::{Event, LiveSession, TranslateSettings, Update, default_engine};
+use translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials, Translation};
 
 #[derive(Parser)]
+#[command(args_conflicts_with_subcommands = true)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
 struct Cli {
     /// Folder for model files (default: the platform's per-user data folder).
     #[arg(long, global = true)]
     models_dir: Option<PathBuf>,
 
+    /// Without a command, the caption window opens with these settings.
+    #[command(flatten)]
+    gui: GuiArgs,
+
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+}
+
+#[derive(Args)]
+struct GuiArgs {
+    /// Caption this WAV file, played at normal speed, instead of live audio. Starts at once.
+    #[arg(long)]
+    play: Option<PathBuf>,
+    /// Starting values for the settings panel.
+    #[command(flatten)]
+    translate: TranslateArgs,
 }
 
 #[derive(Subcommand)]
@@ -66,6 +85,8 @@ enum ModelsCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Open the caption window (the default).
+    Gui(GuiArgs),
     /// List, download or delete models.
     #[command(subcommand)]
     Models(ModelsCommand),
@@ -97,14 +118,6 @@ enum Command {
     },
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum SourceKind {
-    /// What the computer is playing.
-    System,
-    /// A microphone.
-    Mic,
-}
-
 #[derive(Args)]
 struct TranslateArgs {
     /// Languages to translate into, comma-separated (e.g. fr,es). Default: no translation.
@@ -133,11 +146,16 @@ struct TranslateArgs {
     opus_size: OpusSize,
 }
 
-fn default_engine() -> Engine {
-    #[cfg(target_os = "macos")]
-    return Engine::Apple;
-    #[cfg(not(target_os = "macos"))]
-    Engine::Gemma
+impl TranslateArgs {
+    fn settings(&self) -> Result<TranslateSettings> {
+        Ok(TranslateSettings {
+            languages: Languages::new(self.from.clone(), self.to.iter().cloned())?,
+            engine: self.engine,
+            partials: self.partials,
+            opus: OpusSettings { size: self.opus_size, threads: self.translate_threads },
+            gemma: GemmaSettings { threads: self.gemma_threads },
+        })
+    }
 }
 
 #[derive(Args)]
@@ -182,7 +200,20 @@ fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let Cli { models_dir, gui, command } = Cli::parse();
+    let command = match command {
+        // The window needs the main thread. On macOS its event loop also runs
+        // the main dispatch queue, which Apple's Translation framework relies on.
+        None | Some(Command::Gui(_)) => {
+            let GuiArgs { play, translate } = match command {
+                Some(Command::Gui(args)) => args,
+                _ => gui,
+            };
+            let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.settings()?, play));
+            return std::process::ExitCode::from(report(result) as u8);
+        }
+        Some(command) => command,
+    };
 
     // On macOS the main thread belongs to Apple's frameworks (see
     // `translate::serve_main_thread`), so the app runs on a thread of its own
@@ -192,14 +223,14 @@ fn main() -> std::process::ExitCode {
         thread::spawn(move || {
             // A panic must end the process too: the main thread never will.
             // (Printing to a closed pipe, as in `livecap devices | head`, panics.)
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(app(cli))));
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(app(models_dir, command))));
             let _ = std::io::stdout().flush();
             std::process::exit(run.unwrap_or(101));
         });
         translate::serve_main_thread()
     }
     #[cfg(not(target_os = "macos"))]
-    std::process::ExitCode::from(report(app(cli)) as u8)
+    std::process::ExitCode::from(report(app(models_dir, command)) as u8)
 }
 
 fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
@@ -293,144 +324,58 @@ fn report(result: Result<()>) -> i32 {
     }
 }
 
-fn app(cli: Cli) -> Result<()> {
-    let store = ModelStore::new(cli.models_dir)?;
+/// Runs a command-line command, off the main thread on macOS.
+fn app(models_dir: Option<PathBuf>, command: Command) -> Result<()> {
+    let store = ModelStore::new(models_dir)?;
 
-    match cli.command {
+    match command {
+        Command::Gui(_) => unreachable!("main opens the window itself, on the main thread"),
         Command::Models(command) => manage_models(&store, command),
         Command::Devices => capture::list_devices(),
         Command::Run { source, device, translate, tuning } => {
-            let source = match source {
-                SourceKind::System => Source::System { device },
-                SourceKind::Mic => Source::Microphone { device },
-            };
-            run_live(&store, &source, &translate, &tuning)
+            run_live(&store, Source::new(source, device), &translate, &tuning)
         }
         Command::File { path, realtime, translate, tuning } => run_file(&store, &path, realtime, &translate, &tuning),
     }
 }
 
-/// Loads everything a session needs, so nothing can fail once audio is flowing.
-struct Prepared {
-    transcriber: Transcriber,
-    translators: Vec<(Lang, Lanes)>,
-    translate_partials: bool,
-}
-
-fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<Prepared> {
-    let installed = store.speech()?;
-    let opus = OpusSettings { size: translate.opus_size, threads: translate.translate_threads };
-    let languages = Languages::new(translate.from.clone(), translate.to.iter().cloned())?;
-    let gemma = GemmaSettings { threads: translate.gemma_threads };
-    let open = |engine, pair: &Pair| translate::open(engine, store, pair, opus, gemma);
-    let translators = languages
-        .pairs()
-        .map(|pair| {
-            let engine = translate.engine;
-            let finals = open(engine, &pair)?;
-            let to = pair.to();
-            let lanes = match translate.partials {
-                Partials::Off => Lanes::One(finals),
-                Partials::With(partial) if partial == engine => Lanes::One(finals),
-                Partials::With(partial) => Lanes::Split { finals, partials: open(partial, &pair)? },
-                Partials::Auto if engine == Engine::OpusMt => Lanes::One(finals),
-                Partials::Auto => match translate::open_opus_any_size(store, &pair, opus) {
-                    Ok(partials) => Lanes::Split { finals, partials },
-                    Err(e) => {
-                        eprintln!("Note: {to} partials will use the same engine as finals. {e:#}");
-                        Lanes::One(finals)
-                    }
-                },
-            };
-            Ok((to.clone(), lanes))
-        })
-        .collect::<Result<_>>()?;
+fn run_live(store: &ModelStore, source: Source, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
     eprintln!("Loading models…");
-    let transcriber = Transcriber::new(&installed, &tuning.tuning())?;
-    Ok(Prepared { transcriber, translators, translate_partials: translate.partials != Partials::Off })
-}
-
-enum Event {
-    Caption(Caption),
-    Translated(Translation),
-}
-
-/// Starts recognition and translation on their own threads. The returned
-/// channel closes once the audio ends and every translation is done.
-fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<Event>, JoinHandle<()>)> {
-    let Prepared { mut transcriber, translators, translate_partials } = prepared;
-    let (events_tx, events) = unbounded();
-    let workers = translators
-        .into_iter()
-        .map(|(lang, lanes)| {
-            let tx = events_tx.clone();
-            Worker::spawn(lang, lanes, move |t| tx.send(Event::Translated(t)).is_ok())
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let mut conditioner = Conditioner::new(stream.format)?;
-
-    let handle = thread::Builder::new().name("transcribe".into()).spawn(move || {
-        let mut emit = |caption: Caption| {
-            for worker in &workers {
-                match &caption {
-                    Caption::Final(f) => worker.send_final(f.clone()),
-                    Caption::Partial(p) if translate_partials => worker.send_partial(p.clone()),
-                    Caption::Partial(_) => {}
-                    Caption::Ended(u) => worker.send_ended(*u),
-                }
-            }
-            let _ = events_tx.send(Event::Caption(caption));
-        };
-        // Ends when the audio source closes its sender.
-        for buffer in stream.buffers {
-            transcriber.push(&conditioner.process(&buffer), &mut emit);
-        }
-        transcriber.push(&conditioner.flush(), &mut emit);
-        transcriber.finish(&mut emit);
-        for worker in workers {
-            worker.finish();
-        }
+    let (tx, updates) = unbounded();
+    let session = LiveSession::start(store.clone(), source, translate.settings()?, tuning.tuning(), move |u| {
+        let _ = tx.send(u);
     })?;
-    Ok((events, handle))
-}
+    let stop = session.stopper();
+    ctrlc::set_handler(stop).context("could not catch Ctrl-C")?;
 
-fn run_live(store: &ModelStore, source: &Source, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
-    // Load everything before opening the device, so no audio piles up meanwhile.
-    let prepared = prepare(store, translate, tuning)?;
-    let (capture, stream) = capture::start(source)?;
-    eprintln!("Listening to {} ({}). Press Ctrl-C to stop.\n", capture.device_name, stream.format);
-
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = stop.clone();
-        ctrlc::set_handler(move || stop.store(true, Ordering::Relaxed)).context("could not catch Ctrl-C")?;
-    }
-
-    let (events, worker) = start_pipeline(stream, prepared)?;
     let mut display = Display::new(tuning.stats);
-    let mut capture = Some(capture);
-    loop {
-        if stop.load(Ordering::Relaxed)
-            && let Some(c) = capture.take()
-        {
-            let dropped = c.dropped_buffers();
-            drop(c);
-            if dropped > 0 {
-                eprintln!("\n{dropped} audio buffers were dropped because recognition fell behind.");
+    for update in updates {
+        match update {
+            Update::Note(note) => eprintln!("Note: {note}"),
+            Update::Listening { device } => eprintln!("Listening to {device}. Press Ctrl-C to stop.\n"),
+            Update::Event(event) => display.show(&event),
+            Update::Stopped { dropped_buffers } => {
+                display.end();
+                if dropped_buffers > 0 {
+                    eprintln!("{dropped_buffers} audio buffers were dropped because recognition fell behind.");
+                }
+                return Ok(());
+            }
+            Update::Failed(e) => {
+                display.end();
+                return Err(anyhow!(e));
             }
         }
-        match events.recv_timeout(Duration::from_millis(100)) {
-            Ok(event) => display.show(&event),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
     }
-    display.end();
-    worker.join().map_err(|_| anyhow!("transcription thread panicked"))
+    Err(anyhow!("the session ended without reporting why"))
 }
 
 fn run_file(store: &ModelStore, path: &Path, realtime: bool, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<()> {
-    let prepared = prepare(store, translate, tuning)?;
+    eprintln!("Loading models…");
+    let prepared = session::prepare(store, &translate.settings()?, &tuning.tuning())?;
+    for note in &prepared.notes {
+        eprintln!("Note: {note}");
+    }
     let wave = sherpa_onnx::Wave::read(&path.to_string_lossy())
         .with_context(|| format!("could not read {} as a WAV file", path.display()))?;
     let format = DeviceFormat {
@@ -454,7 +399,7 @@ fn run_file(store: &ModelStore, path: &Path, realtime: bool, translate: &Transla
         }
     });
 
-    let (events, worker) = start_pipeline(DeviceStream { format, buffers }, prepared)?;
+    let (events, worker) = session::start_pipeline(DeviceStream { format, buffers }, prepared)?;
     let mut display = Display::new(tuning.stats);
     for event in events {
         display.show(&event);
