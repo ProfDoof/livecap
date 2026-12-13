@@ -532,9 +532,12 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.models.cancel_all();
         self.stop();
+        // Wait for the session to end, however long loading takes: it frees
+        // the translators before it says so, and a llama.cpp model still alive
+        // at exit aborts in Metal's cleanup. The channel also closes when the
+        // session's thread ends, so this cannot wait for ever on a finished one.
         let Some(active) = self.active.take() else { return };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while let Ok(update) = active.updates.recv_deadline(deadline) {
+        while let Ok(update) = active.updates.recv() {
             if matches!(update, Update::Stopped { .. } | Update::Failed(_)) {
                 break;
             }
