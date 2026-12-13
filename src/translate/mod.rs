@@ -28,7 +28,10 @@ use anyhow::{Result, bail};
 use crate::caption::{Final, Partial, Text};
 use crate::models::{ModelStore, OpusSize};
 
-/// A language code such as `en`, `fr` or `zh-Hans`.
+/// A language code such as `en`, `fr`, `pt-BR` or `zh-Hans`, always in
+/// BCP 47's usual spelling: the language in lower case, a script in title
+/// case, a region in upper case. So `EN` and `en` are the same `Lang`, and
+/// codes compare, sort and name model folders consistently.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Lang(String);
 
@@ -38,7 +41,27 @@ impl FromStr for Lang {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let valid = !s.is_empty()
             && s.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()));
-        if valid { Ok(Self(s.to_owned())) } else { Err(format!("{s:?} is not a language code such as en or zh-Hans")) }
+        if !valid {
+            return Err(format!("{s:?} is not a language code such as en or zh-Hans"));
+        }
+        let mut parts = s.split('-');
+        let mut code = parts.next().unwrap_or_default().to_ascii_lowercase();
+        for part in parts {
+            code.push('-');
+            let alphabetic = part.chars().all(|c| c.is_ascii_alphabetic());
+            match part.len() {
+                // A script, such as Hans.
+                4 if alphabetic => {
+                    code.push_str(&part[..1].to_ascii_uppercase());
+                    code.push_str(&part[1..].to_ascii_lowercase());
+                }
+                // A region, such as BR or 419.
+                2 if alphabetic => code.push_str(&part.to_ascii_uppercase()),
+                3 if part.chars().all(|c| c.is_ascii_digit()) => code.push_str(part),
+                _ => code.push_str(&part.to_ascii_lowercase()),
+            }
+        }
+        Ok(Self(code))
     }
 }
 
@@ -51,6 +74,53 @@ impl Lang {
 impl std::fmt::Display for Lang {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// Two different languages: what one translator translates between. Made
+/// only by [`Languages::pairs`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pair {
+    from: Lang,
+    to: Lang,
+}
+
+impl Pair {
+    pub fn from(&self) -> &Lang {
+        &self.from
+    }
+
+    pub fn to(&self) -> &Lang {
+        &self.to
+    }
+}
+
+/// The language being spoken and the languages to translate it into. Each
+/// target appears once, and the spoken language is never one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Languages {
+    from: Lang,
+    to: Vec<Lang>,
+}
+
+impl Languages {
+    /// Repeated targets are kept once, in the order first given.
+    pub fn new(from: Lang, to: impl IntoIterator<Item = Lang>) -> Result<Self> {
+        let mut targets: Vec<Lang> = Vec::new();
+        for lang in to {
+            if lang == from {
+                bail!("{from} is the spoken language, so it cannot also be a language to translate into");
+            }
+            if !targets.contains(&lang) {
+                targets.push(lang);
+            }
+        }
+        Ok(Self { from, to: targets })
+    }
+
+    /// One pair for each target.
+    pub fn pairs(&self) -> impl Iterator<Item = Pair> + '_ {
+        self.to.iter().map(|to| Pair { from: self.from.clone(), to: to.clone() })
     }
 }
 
@@ -79,12 +149,10 @@ pub enum Engine {
     Gemma,
 }
 
-/// Opens a translator for `from` to `to`, failing now rather than mid-session
-/// if the pair cannot be translated.
-pub fn open(engine: Engine, store: &ModelStore, from: &Lang, to: &Lang, opus: OpusSettings) -> Result<Box<dyn Translator>> {
-    if from == to {
-        bail!("cannot translate {from} into itself");
-    }
+/// Opens a translator for a pair, failing now rather than mid-session if the
+/// pair cannot be translated.
+pub fn open(engine: Engine, store: &ModelStore, pair: &Pair, opus: OpusSettings) -> Result<Box<dyn Translator>> {
+    let (from, to) = (pair.from(), pair.to());
     Ok(match engine {
         #[cfg(target_os = "macos")]
         Engine::Apple => Box::new(apple::AppleTranslator::open(from, to)?),
@@ -273,6 +341,25 @@ mod tests {
         assert!("".parse::<Lang>().is_err());
         assert!("en-".parse::<Lang>().is_err());
         assert!("e n".parse::<Lang>().is_err());
+    }
+
+    #[test]
+    fn language_codes_have_one_spelling() {
+        let lang = |s: &str| s.parse::<Lang>().unwrap().to_string();
+        assert_eq!(lang("EN"), "en");
+        assert_eq!(lang("ZH-hans"), "zh-Hans");
+        assert_eq!(lang("pt-br"), "pt-BR");
+        assert_eq!(lang("es-419"), "es-419");
+        assert_eq!(lang("sr-latn-RS"), "sr-Latn-RS");
+    }
+
+    #[test]
+    fn targets_are_distinct_and_never_the_spoken_language() {
+        let lang = |s: &str| s.parse::<Lang>().unwrap();
+        let langs = Languages::new(lang("en"), [lang("fr"), lang("de"), lang("FR")]).unwrap();
+        let targets: Vec<_> = langs.pairs().map(|p| p.to().clone()).collect();
+        assert_eq!(targets, [lang("fr"), lang("de")]);
+        assert!(Languages::new(lang("en"), [lang("fr"), lang("EN")]).is_err());
     }
 
     /// Upper-cases text, slowly, so jobs pile up while it works.

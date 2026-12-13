@@ -23,7 +23,7 @@ use capture::{DeviceStream, Source};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{Transcriber, Tuning, Provider};
-use translate::{Engine, Lanes, Lang, OpusSettings, Translation, Worker};
+use translate::{Engine, Lanes, Lang, Languages, OpusSettings, Pair, Translation, Worker};
 
 #[derive(Parser)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
@@ -286,19 +286,20 @@ struct Prepared {
 fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<Prepared> {
     let installed = store.speech()?;
     let opus = OpusSettings { size: translate.opus_size, threads: translate.translate_threads };
-    let open = |engine, to| translate::open(engine, store, &translate.from, to, opus);
-    let translators = translate
-        .to
-        .iter()
-        .map(|to| {
+    let languages = Languages::new(translate.from.clone(), translate.to.iter().cloned())?;
+    let open = |engine, pair: &Pair| translate::open(engine, store, pair, opus);
+    let translators = languages
+        .pairs()
+        .map(|pair| {
             let engine = translate.engine;
-            let finals = open(engine, to)?;
+            let finals = open(engine, &pair)?;
+            let to = pair.to();
             let lanes = match translate.partial_engine {
                 _ if translate.finals_only => Lanes::One(finals),
                 Some(partial) if partial == engine => Lanes::One(finals),
-                Some(partial) => Lanes::Split { finals, partials: open(partial, to)? },
+                Some(partial) => Lanes::Split { finals, partials: open(partial, &pair)? },
                 None if engine == Engine::OpusMt => Lanes::One(finals),
-                None => match open(Engine::OpusMt, to) {
+                None => match open(Engine::OpusMt, &pair) {
                     Ok(partials) => Lanes::Split { finals, partials },
                     Err(e) => {
                         eprintln!("Note: {to} partials will use the same engine as finals. {e:#}");
