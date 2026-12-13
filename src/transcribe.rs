@@ -5,6 +5,7 @@
 //! to give a [`Partial`]; when the VAD sees the speech end, that segment is
 //! decoded once more to give a [`Final`].
 
+use std::num::NonZeroU16;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -15,18 +16,47 @@ use sherpa_onnx::{
 
 use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
 use crate::caption::{Caption, Final, Partial, Span, Text};
-use crate::models::Installed;
+use crate::models::SpeechModels;
 
 /// Audio kept from before the VAD fires, so a partial does not miss the first syllable.
 const PREROLL: Duration = Duration::from_millis(300);
 /// Shortest stretch of speech worth a partial decode.
 const MIN_PARTIAL: Duration = Duration::from_millis(400);
 
+/// Where ONNX Runtime runs speech recognition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Provider {
+    Cpu,
+    /// Core ML: the GPU and Neural Engine.
+    #[cfg(target_os = "macos")]
+    Coreml,
+    /// DirectML: any DirectX 12 GPU.
+    #[cfg(windows)]
+    Directml,
+    /// CUDA: NVIDIA GPUs, with a CUDA build of ONNX Runtime.
+    #[cfg(not(target_os = "macos"))]
+    Cuda,
+}
+
+impl Provider {
+    /// The name sherpa-onnx knows it by.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            #[cfg(target_os = "macos")]
+            Self::Coreml => "coreml",
+            #[cfg(windows)]
+            Self::Directml => "directml",
+            #[cfg(not(target_os = "macos"))]
+            Self::Cuda => "cuda",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tuning {
-    /// ONNX Runtime execution provider: `cpu`, `coreml` (macOS), `directml` or `cuda` (Windows).
-    pub provider: String,
-    pub threads: i32,
+    pub provider: Provider,
+    pub threads: NonZeroU16,
     /// Silence that ends a phrase. Lower means faster finals but more mid-sentence splits.
     pub min_silence: Duration,
     /// Longest phrase before the VAD forces a split.
@@ -49,8 +79,8 @@ pub struct Transcriber {
 }
 
 impl Transcriber {
-    /// Loads the models. Taking [`Installed`] means every file is known to exist.
-    pub fn new(models: &Installed, tuning: &Tuning) -> Result<Self> {
+    /// Loads the models. Taking [`SpeechModels`] means every file is known to exist.
+    pub fn new(models: &SpeechModels, tuning: &Tuning) -> Result<Self> {
         let vad_config = VadModelConfig {
             silero_vad: SileroVadModelConfig {
                 model: Some(path(&models.vad)),
@@ -77,11 +107,11 @@ impl Transcriber {
         };
         config.model_config.tokens = Some(path(&p.tokens));
         config.model_config.model_type = Some("nemo_transducer".into());
-        config.model_config.num_threads = tuning.threads;
-        config.model_config.provider = Some(tuning.provider.clone());
+        config.model_config.num_threads = i32::from(tuning.threads.get());
+        config.model_config.provider = Some(tuning.provider.name().into());
         config.decoding_method = Some("greedy_search".into());
         let recognizer = OfflineRecognizer::create(&config)
-            .with_context(|| format!("could not load Parakeet with the {:?} provider", tuning.provider))?;
+            .with_context(|| format!("could not load Parakeet with the {} provider", tuning.provider.name()))?;
 
         Ok(Self {
             vad,

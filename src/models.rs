@@ -1,6 +1,6 @@
 //! Finding, downloading and removing model files.
 //!
-//! Code that loads a model gets an [`Installed`], [`OpusMtModel`] or
+//! Code that loads a model gets a [`SpeechModels`], [`OpusMtModel`] or
 //! [`GemmaModel`], which can only be made by checking that every file is on
 //! disk, so it never has to handle a missing path.
 //!
@@ -45,8 +45,8 @@ pub struct Parakeet {
     pub tokens: PathBuf,
 }
 
-/// Every model the pipeline needs, all known to be on disk.
-pub struct Installed {
+/// The speech recognition models, all known to be on disk.
+pub struct SpeechModels {
     pub vad: PathBuf,
     pub parakeet: Parakeet,
 }
@@ -68,7 +68,6 @@ impl OpusSize {
             Self::Big => "opus-mt-tc-big",
         }
     }
-
 }
 
 /// TranslateGemma 12B as a llama.cpp GGUF file, known to be on disk.
@@ -84,6 +83,43 @@ pub struct OpusMtModel {
 }
 
 impl ModelStore {
+    /// `dir`, or the platform's data folder (`~/Library/Application Support/livecap/models`,
+    /// `%APPDATA%\livecap\data\models`).
+    pub fn new(dir: Option<PathBuf>) -> Result<Self> {
+        let root = match dir {
+            Some(dir) => dir,
+            None => directories::ProjectDirs::from("", "", "livecap")
+                .context("could not find a data folder for this user")?
+                .data_dir()
+                .join("models"),
+        };
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The speech recognition models, if they are installed.
+    pub fn speech(&self) -> Result<SpeechModels> {
+        let p = self.root.join(PARAKEET_DIR);
+        let speech = SpeechModels {
+            vad: self.root.join(SILERO_FILE),
+            parakeet: Parakeet {
+                encoder: p.join("encoder.int8.onnx"),
+                decoder: p.join("decoder.int8.onnx"),
+                joiner: p.join("joiner.int8.onnx"),
+                tokens: p.join("tokens.txt"),
+            },
+        };
+        let missing: Vec<_> = speech.files().filter(|f| !f.is_file()).collect();
+        if !missing.is_empty() {
+            let list = missing.iter().map(|m| format!("  {}", m.display())).collect::<Vec<_>>().join("\n");
+            bail!("the speech models are missing; run `livecap models add speech`.\n{list}");
+        }
+        Ok(speech)
+    }
+
     /// The converted Opus-MT model for `from` to `to`, if it is installed.
     pub fn opus_mt(&self, size: OpusSize, from: &Lang, to: &Lang) -> Result<OpusMtModel> {
         let pair = OpusPair { from: from.clone(), to: to.clone(), size };
@@ -105,7 +141,7 @@ impl ModelStore {
 
     pub fn is_installed(&self, model: &Model) -> bool {
         match model {
-            Model::Speech => self.installed().is_ok(),
+            Model::Speech => self.speech().is_ok(),
             Model::Gemma => self.translategemma().is_ok(),
             Model::OpusMt(p) => self.opus_mt(p.size, &p.from, &p.to).is_ok(),
         }
@@ -164,46 +200,7 @@ impl ModelStore {
     }
 }
 
-impl ModelStore {
-    /// `dir`, or the platform's data folder (`~/Library/Application Support/livecap/models`,
-    /// `%APPDATA%\livecap\data\models`).
-    pub fn new(dir: Option<PathBuf>) -> Result<Self> {
-        let root = match dir {
-            Some(dir) => dir,
-            None => directories::ProjectDirs::from("", "", "livecap")
-                .context("could not find a data folder for this user")?
-                .data_dir()
-                .join("models"),
-        };
-        Ok(Self { root })
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The installed models, or a list of what is missing.
-    pub fn installed(&self) -> Result<Installed> {
-        let p = self.root.join(PARAKEET_DIR);
-        let installed = Installed {
-            vad: self.root.join(SILERO_FILE),
-            parakeet: Parakeet {
-                encoder: p.join("encoder.int8.onnx"),
-                decoder: p.join("decoder.int8.onnx"),
-                joiner: p.join("joiner.int8.onnx"),
-                tokens: p.join("tokens.txt"),
-            },
-        };
-        let missing: Vec<_> = installed.files().filter(|f| !f.is_file()).collect();
-        if !missing.is_empty() {
-            let list = missing.iter().map(|m| format!("  {}", m.display())).collect::<Vec<_>>().join("\n");
-            bail!("the speech models are missing; run `livecap models add speech`.\n{list}");
-        }
-        Ok(installed)
-    }
-}
-
-impl Installed {
+impl SpeechModels {
     fn files(&self) -> impl Iterator<Item = &Path> {
         let p = &self.parakeet;
         [&self.vad, &p.encoder, &p.decoder, &p.joiner, &p.tokens].into_iter().map(PathBuf::as_path)

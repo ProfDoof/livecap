@@ -6,6 +6,7 @@ mod transcribe;
 mod translate;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use audio::{Channels, Conditioner, DeviceFormat, SampleRate};
 use capture::{DeviceStream, Source};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
-use transcribe::{Transcriber, Tuning};
+use transcribe::{Transcriber, Tuning, Provider};
 use translate::{Engine, Lanes, Lang, OpusSettings, Translation, Worker};
 
 #[derive(Parser)]
@@ -133,12 +134,12 @@ fn default_engine() -> Engine {
 
 #[derive(Args)]
 struct TuningArgs {
-    /// ONNX Runtime provider: cpu, coreml (macOS), directml or cuda (Windows).
-    #[arg(long, default_value = "cpu")]
-    provider: String,
+    /// Where speech recognition runs.
+    #[arg(long, value_enum, default_value_t = Provider::Cpu)]
+    provider: Provider,
     /// Threads for speech recognition.
-    #[arg(long, default_value_t = 4)]
-    threads: i32,
+    #[arg(long, default_value = "4")]
+    threads: NonZeroU16,
     /// Silence, in milliseconds, that ends a phrase.
     #[arg(long, default_value_t = 300)]
     silence_ms: u64,
@@ -156,7 +157,7 @@ struct TuningArgs {
 impl TuningArgs {
     fn tuning(&self) -> Tuning {
         Tuning {
-            provider: self.provider.clone(),
+            provider: self.provider,
             threads: self.threads,
             min_silence: Duration::from_millis(self.silence_ms),
             max_speech: Duration::from_secs_f32(self.max_phrase_secs),
@@ -281,7 +282,7 @@ struct Prepared {
 }
 
 fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -> Result<Prepared> {
-    let installed = store.installed()?;
+    let installed = store.speech()?;
     let opus = OpusSettings { size: translate.opus_size, threads: translate.translate_threads };
     let open = |engine, to| translate::open(engine, store, &translate.from, to, opus);
     let translators = translate
@@ -461,7 +462,7 @@ impl Display {
                 let at = f.span.start().as_duration().as_secs_f64();
                 let _ = write!(out, "[{at:>7.1}s] {}", f.text);
                 if self.stats {
-                    let _ = write!(out, "  {dim}(+{} ms){reset}", f.latency.as_millis());
+                    let _ = write!(out, "  {dim}({:.1} s of speech, +{} ms){reset}", f.span.length().as_secs_f64(), f.latency.as_millis());
                 }
                 let _ = writeln!(out);
                 // The partial was a guess at this same speech; it is now settled.

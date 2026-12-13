@@ -43,8 +43,9 @@ impl Span {
         self.start
     }
 
-    pub fn end(self) -> StreamPos {
-        self.end
+    /// How long the speech lasted.
+    pub fn length(self) -> std::time::Duration {
+        self.end.as_duration() - self.start.as_duration()
     }
 }
 
