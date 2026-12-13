@@ -65,12 +65,6 @@ impl ModelAudio {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-
-    /// Audio for tests, which must already be mono at the model rate.
-    #[cfg(test)]
-    pub fn for_test(samples: Vec<f32>) -> Self {
-        Self(samples)
-    }
 }
 
 /// A position in the model-rate stream, counted in samples since capture began.
