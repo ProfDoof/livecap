@@ -5,7 +5,6 @@
 mod lang_pick;
 mod models_panel;
 
-use std::num::NonZeroU16;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
@@ -18,7 +17,7 @@ use crate::models::{Model, ModelStore, OpusSize};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
-use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
+use crate::translate::{Engine, Lang, Languages, OpusSettings, Partials};
 use models_panel::{ModelsPanel, Setup, SetupOutcome};
 
 /// How many settled lines to keep on screen and in memory.
@@ -107,12 +106,13 @@ impl Form {
 
     fn validate(&self) -> Result<(Source, TranslateSettings)> {
         let from = self.from.clone().ok_or_else(|| anyhow!("Choose the spoken language first."))?;
+        let defaults = TranslateSettings::default();
         let translate = TranslateSettings {
             languages: Languages::new(from, self.to.clone())?,
             engine: self.engine,
             partials: self.partials,
-            opus: OpusSettings { size: self.opus_size, threads: NonZeroU16::new(2).expect("2 is not 0") },
-            gemma: GemmaSettings { threads: NonZeroU16::new(4).expect("4 is not 0") },
+            opus: OpusSettings { size: self.opus_size, ..defaults.opus },
+            gemma: defaults.gemma,
         };
         let source = match &self.play {
             Some(path) => Source::File { path: path.clone(), pace: Pace::Live },
