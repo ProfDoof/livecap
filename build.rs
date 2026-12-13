@@ -56,6 +56,8 @@ fn main() {
     // copies the dylibs next to the binary; a dependency's own rpath setting does
     // not carry over to our binary, so look beside the executable.
     println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
+    // Inside livecap.app, the packager puts them in Contents/Frameworks.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
 }
 
 fn output(args: &[&str]) -> String {

@@ -222,6 +222,8 @@ fn main() -> std::process::ExitCode {
         Some(Command::Gui(args)) => args,
         Some(Command::Cli(command)) => return run_cli(models_dir, command),
     };
+    #[cfg(windows)]
+    detach_own_console();
     let GuiArgs { play, translate } = gui;
     let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.overrides(), play));
     std::process::ExitCode::from(report(result) as u8)
@@ -351,6 +353,22 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+/// livecap is a console program, so that its commands can print. Started
+/// from the Start menu or Explorer, Windows gives it a console window of its
+/// own; the caption window lets go of that one, which closes it. A console it
+/// shares, such as the terminal it was typed into, is left alone.
+#[cfg(windows)]
+fn detach_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut processes = [0u32; 2];
+    // SAFETY: the buffer is valid for the length given.
+    let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    if sharing == 1 {
+        // SAFETY: no arguments; only detaches this process from its console.
+        unsafe { FreeConsole() };
     }
 }
 

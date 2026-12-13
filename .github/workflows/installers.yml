@@ -14,9 +14,8 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
-# Only the release job may write, below.
 permissions:
-  contents: read
+  contents: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,24 +30,19 @@ jobs:
           - os: macos-26
             format: dmg
             installer: target/packages/*.dmg
-          # The build folder tools\windows-env.ps1 sets: target\ is only a
-          # junction to it, which the upload may not follow.
           - os: windows-latest
             format: nsis
-            installer: C:/lc/packages/*-setup.exe
+            installer: target/packages/*-setup.exe
     runs-on: ${{ matrix.os }}
     steps:
       # This is a SHA-256 repository, which actions/checkout cannot fetch yet,
       # so plain git does it.
-      # The ref goes through the environment, not into the script's text.
       - name: Check out
         shell: bash
-        env:
-          REPO: ${{ github.repository }}
         run: |
           git init --quiet --object-format=sha256 .
-          git remote add origin "https://github.com/$REPO"
-          git fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git remote add origin "https://github.com/${{ github.repository }}"
+          git fetch --quiet --depth 1 origin "${{ github.ref }}"
           git checkout --quiet FETCH_HEAD
 
       - uses: dtolnay/rust-toolchain@stable
@@ -66,19 +60,7 @@ jobs:
         run: cargo install cargo-packager --locked
 
       - name: Build the installer
-        if: runner.os != 'Windows'
         run: cargo packager --release --formats ${{ matrix.format }}
-
-      # The setup script (Ninja, the static C runtime, a short build folder;
-      # see it for why) changes this shell only, so the build runs in the
-      # same step. nuget.exe, which ct2rs needs for MKL, is already on the
-      # runner.
-      - name: Build the installer (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          tools\windows-env.ps1
-          cargo packager --release --formats ${{ matrix.format }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -90,8 +72,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
