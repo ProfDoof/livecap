@@ -72,6 +72,20 @@ impl OpusSize {
             Self::Big => "opus-mt-tc-big",
         }
     }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Base => Self::Big,
+            Self::Big => Self::Base,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Base => "base",
+            Self::Big => "big",
+        }
+    }
 }
 
 /// TranslateGemma 12B as a llama.cpp GGUF file, known to be on disk.
@@ -125,11 +139,39 @@ impl ModelStore {
     /// The converted Opus-MT model for `from` to `to`, if it is installed.
     pub fn opus_mt(&self, size: OpusSize, from: &Lang, to: &Lang) -> Result<OpusMtModel> {
         let pair = OpusPair { from: from.clone(), to: to.clone(), size };
-        let dir = self.root.join(pair.folder());
-        if !OPUS_FILES.iter().all(|f| dir.join(f).is_file()) {
-            bail!("the Opus-MT model {} is not installed; run `livecap models add {}`", pair.folder(), pair.folder());
+        if !self.has_opus_files(&pair) {
+            bail!("{}", self.opus_missing(&pair));
         }
-        Ok(OpusMtModel { dir })
+        Ok(OpusMtModel { dir: self.root.join(pair.folder()) })
+    }
+
+    fn has_opus_files(&self, pair: &OpusPair) -> bool {
+        let dir = self.root.join(pair.folder());
+        OPUS_FILES.iter().all(|f| dir.join(f).is_file())
+    }
+
+    /// Why an Opus-MT model is missing, suggesting only models that exist.
+    fn opus_missing(&self, pair: &OpusPair) -> String {
+        let catalog = self.catalog();
+        let listed = |p: &OpusPair| catalog.find(&Model::OpusMt(p.clone())).is_some();
+        let other = OpusPair { size: pair.size.other(), ..pair.clone() };
+        // Without a saved list of Opus-MT models, nothing can be ruled out.
+        let list_known = catalog.offers().iter().any(|o| matches!(o.model, Model::OpusMt(_)));
+        let (name, other_name) = (pair.folder(), other.folder());
+        let (from, to) = (&pair.from, &pair.to);
+        if listed(pair) || !list_known {
+            format!("the Opus-MT model {name} is not installed; run `livecap models add {name}`")
+        } else if self.has_opus_files(&other) {
+            format!("there is no {} Opus-MT model for {from} into {to}; the {} one, {other_name}, is installed", pair.size.name(), other.size.name())
+        } else if listed(&other) {
+            format!(
+                "there is no {} Opus-MT model for {from} into {to}; the {} one can be added with `livecap models add {other_name}`",
+                pair.size.name(),
+                other.size.name()
+            )
+        } else {
+            format!("no Opus-MT model translates {from} into {to}")
+        }
     }
 
     /// TranslateGemma 12B, if it is installed.

@@ -206,6 +206,17 @@ pub fn open(
     })
 }
 
+/// Opus-MT in the size asked for, or else in the other size. For partials,
+/// where any Opus-MT model beats waiting on a slower engine. If neither is
+/// installed, the error is about the size asked for.
+pub fn open_opus_any_size(store: &ModelStore, pair: &Pair, opus: OpusSettings) -> Result<Box<dyn Translator>> {
+    let open = |size| -> Result<Box<dyn Translator>> {
+        let model = store.opus_mt(size, pair.from(), pair.to())?;
+        Ok(Box::new(opus_mt::OpusMt::open(&model, pair.to(), opus.threads)?))
+    };
+    open(opus.size).or_else(|e| open(opus.size.other()).map_err(|_| e))
+}
+
 /// A caption and its translation into one language.
 #[derive(Clone, Debug)]
 pub struct Translated<C, O> {

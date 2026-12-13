@@ -309,7 +309,7 @@ fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -
                 Partials::With(partial) if partial == engine => Lanes::One(finals),
                 Partials::With(partial) => Lanes::Split { finals, partials: open(partial, &pair)? },
                 Partials::Auto if engine == Engine::OpusMt => Lanes::One(finals),
-                Partials::Auto => match open(Engine::OpusMt, &pair) {
+                Partials::Auto => match translate::open_opus_any_size(store, &pair, opus) {
                     Ok(partials) => Lanes::Split { finals, partials },
                     Err(e) => {
                         eprintln!("Note: {to} partials will use the same engine as finals. {e:#}");
