@@ -14,8 +14,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Only the release job may write, below.
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,12 +38,15 @@ jobs:
     steps:
       # This is a SHA-256 repository, which actions/checkout cannot fetch yet,
       # so plain git does it.
+      # The ref goes through the environment, not into the script's text.
       - name: Check out
         shell: bash
+        env:
+          REPO: ${{ github.repository }}
         run: |
           git init --quiet --object-format=sha256 .
-          git remote add origin "https://github.com/${{ github.repository }}"
-          git fetch --quiet --depth 1 origin "${{ github.ref }}"
+          git remote add origin "https://github.com/$REPO"
+          git fetch --quiet --depth 1 origin "$GITHUB_REF"
           git checkout --quiet FETCH_HEAD
 
       - uses: dtolnay/rust-toolchain@stable
@@ -72,6 +76,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:

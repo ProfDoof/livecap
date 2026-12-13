@@ -191,4 +191,3 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 
 - Live microphone capture has not been tested on Windows (system audio has,
   through WASAPI loopback).
-- A code review of the stack before merging.

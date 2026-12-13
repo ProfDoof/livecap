@@ -214,7 +214,10 @@ fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
 }
 
 fn main() -> std::process::ExitCode {
-    let Cli { models_dir, gui, command } = parse_cli();
+    // Finder may launch an app it has just let through Gatekeeper with a
+    // `-psn_0_…` process serial number argument, which would fail parsing.
+    let args = std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_"));
+    let Cli { models_dir, gui, command } = parse_cli(args);
     // The window needs the main thread. On macOS its event loop also runs
     // the main dispatch queue, which Apple's Translation framework relies on.
     let gui = match command {
@@ -232,9 +235,9 @@ fn main() -> std::process::ExitCode {
 /// Parses the command line. The window's own options, such as `--to`, are
 /// refused before a terminal command; `--models-dir` is for every command
 /// and may go before or after it.
-fn parse_cli() -> Cli {
+fn parse_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Cli {
     use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
-    let mut matches = Cli::command().get_matches();
+    let mut matches = Cli::command().get_matches_from(args);
     if let Some((name, _)) = matches.subcommand()
         && name != "gui"
     {
