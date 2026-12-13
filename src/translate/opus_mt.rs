@@ -1,6 +1,7 @@
 //! Opus-MT (Helsinki-NLP Marian models) run by CTranslate2. One model per
 //! language pair, converted to int8 for CTranslate2 (`livecap models add`).
 
+use std::num::NonZeroU16;
 use std::fs;
 
 use anyhow::{Context, Result, bail};
@@ -66,13 +67,13 @@ fn target_token(model: &OpusMtModel, to: &Lang) -> Result<Option<String>> {
 
 impl OpusMt {
     /// Loads a model. Taking [`OpusMtModel`] means its files are known to exist.
-    pub fn open(model: &OpusMtModel, to: &Lang, threads: usize) -> Result<Self> {
+    pub fn open(model: &OpusMtModel, to: &Lang, threads: NonZeroU16) -> Result<Self> {
         let pieces = SentencePiece::from_file(model.source_spm(), model.target_spm())
             .context("could not load the Opus-MT tokenizer")?;
         let tokenizer = Steered { pieces, target: target_token(model, to)? };
         let config = Config {
             compute_type: ComputeType::INT8,
-            num_threads_per_replica: threads,
+            num_threads_per_replica: usize::from(threads.get()),
             ..Config::default()
         };
         let translator = ct2rs::Translator::with_tokenizer(model.dir(), tokenizer, &config)

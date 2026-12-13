@@ -7,7 +7,7 @@
 //! same every time, so it is processed once when the translator opens and kept
 //! in the context's cache. Each translation then only processes the new text.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Context, Result, bail};
@@ -88,11 +88,11 @@ pub struct Gemma {
 }
 
 impl Gemma {
-    pub fn open(files: &GemmaModel, from: &Lang, to: &Lang, threads: usize) -> Result<Self> {
+    pub fn open(files: &GemmaModel, from: &Lang, to: &Lang, threads: NonZeroU16) -> Result<Self> {
         let (source, target) = (GemmaLang::find(from)?, GemmaLang::find(to)?);
         let loaded = load(files)?;
         let model = &loaded.model;
-        let threads = i32::try_from(threads.max(1)).unwrap_or(4);
+        let threads = i32::from(threads.get());
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(CONTEXT_TOKENS))
             .with_n_batch(CONTEXT_TOKENS)

@@ -6,7 +6,7 @@ mod transcribe;
 mod translate;
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,8 +22,8 @@ use audio::{Channels, Conditioner, DeviceFormat, SampleRate};
 use capture::{DeviceStream, Source};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
-use transcribe::{Transcriber, Tuning, Provider};
-use translate::{Engine, Lanes, Lang, Languages, OpusSettings, Pair, Translation, Worker};
+use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Transcriber, Tuning};
+use translate::{Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Translation, Worker};
 
 #[derive(Parser)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
@@ -117,9 +117,12 @@ struct TranslateArgs {
     /// Default: opus-mt where its model is installed, otherwise the same as --engine.
     #[arg(long, value_enum)]
     partial_engine: Option<Engine>,
-    /// Threads per language for Opus-MT.
-    #[arg(long, default_value_t = 2)]
-    translate_threads: usize,
+    /// CPU threads per language for Opus-MT.
+    #[arg(long, default_value = "2")]
+    translate_threads: NonZeroU16,
+    /// CPU threads per language for TranslateGemma, which runs mostly on the GPU.
+    #[arg(long, default_value = "4")]
+    gemma_threads: NonZeroU16,
     /// Opus-MT model size.
     #[arg(long, value_enum, default_value_t = OpusSize::Big)]
     opus_size: OpusSize,
@@ -141,14 +144,14 @@ struct TuningArgs {
     #[arg(long, default_value = "4")]
     threads: NonZeroU16,
     /// Silence, in milliseconds, that ends a phrase.
-    #[arg(long, default_value_t = 300)]
-    silence_ms: u64,
-    /// Longest phrase, in seconds, before it is split.
-    #[arg(long, default_value_t = 8.0)]
-    max_phrase_secs: f32,
+    #[arg(long, default_value = "300")]
+    silence_ms: NonZeroU64,
+    /// Longest phrase, in seconds, before it is split. At least 1.
+    #[arg(long, default_value = "8", value_parser = phrase_limit)]
+    max_phrase_secs: PhraseLimit,
     /// Least time, in milliseconds, between partial captions.
-    #[arg(long, default_value_t = 250)]
-    partial_ms: u64,
+    #[arg(long, default_value = "250")]
+    partial_ms: NonZeroU64,
     /// Show how long each caption and translation took.
     #[arg(long)]
     stats: bool,
@@ -159,11 +162,18 @@ impl TuningArgs {
         Tuning {
             provider: self.provider,
             threads: self.threads,
-            min_silence: Duration::from_millis(self.silence_ms),
-            max_speech: Duration::from_secs_f32(self.max_phrase_secs),
-            partial_every: Duration::from_millis(self.partial_ms),
+            min_silence: Positive::from_millis(self.silence_ms),
+            max_speech: self.max_phrase_secs,
+            partial_every: Positive::from_millis(self.partial_ms),
         }
     }
+}
+
+fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
+    let secs: f32 = s.parse().map_err(|e| format!("{e}"))?;
+    Positive::from_secs_f32(secs)
+        .and_then(PhraseLimit::new)
+        .ok_or_else(|| format!("must be at least {} s", MIN_PHRASE_LIMIT.as_secs()))
 }
 
 fn main() -> std::process::ExitCode {
@@ -287,7 +297,8 @@ fn prepare(store: &ModelStore, translate: &TranslateArgs, tuning: &TuningArgs) -
     let installed = store.speech()?;
     let opus = OpusSettings { size: translate.opus_size, threads: translate.translate_threads };
     let languages = Languages::new(translate.from.clone(), translate.to.iter().cloned())?;
-    let open = |engine, pair: &Pair| translate::open(engine, store, pair, opus);
+    let gemma = GemmaSettings { threads: translate.gemma_threads };
+    let open = |engine, pair: &Pair| translate::open(engine, store, pair, opus, gemma);
     let translators = languages
         .pairs()
         .map(|pair| {

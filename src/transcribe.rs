@@ -5,7 +5,7 @@
 //! to give a [`Partial`]; when the VAD sees the speech end, that segment is
 //! decoded once more to give a [`Final`].
 
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -53,16 +53,54 @@ impl Provider {
     }
 }
 
+/// A duration longer than zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Positive(Duration);
+
+impl Positive {
+    pub const fn from_millis(ms: NonZeroU64) -> Self {
+        Self(Duration::from_millis(ms.get()))
+    }
+
+    /// `None` unless `secs` is a number above zero that a `Duration` can hold.
+    pub fn from_secs_f32(secs: f32) -> Option<Self> {
+        Duration::try_from_secs_f32(secs).ok().filter(|d| !d.is_zero()).map(Self)
+    }
+
+    pub fn get(self) -> Duration {
+        self.0
+    }
+}
+
+/// The shortest phrase limit allowed: Silero VAD needs a phrase to be longer
+/// than its 0.25 s least speech.
+pub const MIN_PHRASE_LIMIT: Duration = Duration::from_secs(1);
+
+/// The longest a phrase may run before the VAD splits it: at least
+/// [`MIN_PHRASE_LIMIT`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhraseLimit(Duration);
+
+impl PhraseLimit {
+    pub fn new(limit: Positive) -> Option<Self> {
+        (limit.get() >= MIN_PHRASE_LIMIT).then_some(Self(limit.get()))
+    }
+
+    pub fn get(self) -> Duration {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tuning {
     pub provider: Provider,
     pub threads: NonZeroU16,
     /// Silence that ends a phrase. Lower means faster finals but more mid-sentence splits.
-    pub min_silence: Duration,
+    pub min_silence: Positive,
     /// Longest phrase before the VAD forces a split.
-    pub max_speech: Duration,
+    pub max_speech: PhraseLimit,
     /// Least time between partial decodes. Slow decodes stretch this further.
-    pub partial_every: Duration,
+    pub partial_every: Positive,
 }
 
 pub struct Transcriber {
@@ -85,17 +123,17 @@ impl Transcriber {
             silero_vad: SileroVadModelConfig {
                 model: Some(path(models.vad())),
                 threshold: 0.5,
-                min_silence_duration: tuning.min_silence.as_secs_f32(),
+                min_silence_duration: tuning.min_silence.get().as_secs_f32(),
                 min_speech_duration: 0.25,
                 window_size: 512,
-                max_speech_duration: tuning.max_speech.as_secs_f32(),
+                max_speech_duration: tuning.max_speech.get().as_secs_f32(),
             },
             sample_rate: MODEL_RATE as i32,
             num_threads: 1,
             provider: Some("cpu".into()),
             ..Default::default()
         };
-        let buffer_secs = tuning.max_speech.as_secs_f32() * 4.0;
+        let buffer_secs = tuning.max_speech.get().as_secs_f32() * 4.0;
         let vad = VoiceActivityDetector::create(&vad_config, buffer_secs).context("could not load Silero VAD")?;
 
         let p = models.parakeet();
@@ -121,7 +159,7 @@ impl Transcriber {
             fed: StreamPos::default(),
             next_partial_at: StreamPos::default(),
             last_partial: None,
-            partial_every: tuning.partial_every,
+            partial_every: tuning.partial_every.get(),
         })
     }
 

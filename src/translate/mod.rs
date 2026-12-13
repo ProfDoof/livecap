@@ -18,6 +18,7 @@ mod opus_mt;
 pub use apple::serve_main_thread;
 
 use std::collections::VecDeque;
+use std::num::NonZeroU16;
 use std::str::FromStr;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -134,7 +135,15 @@ pub trait Translator: Send {
 #[derive(Clone, Copy, Debug)]
 pub struct OpusSettings {
     pub size: OpusSize,
-    pub threads: usize,
+    /// CPU threads for each language.
+    pub threads: NonZeroU16,
+}
+
+/// TranslateGemma settings, ignored by other engines.
+#[derive(Clone, Copy, Debug)]
+pub struct GemmaSettings {
+    /// CPU threads for each language, for the work llama.cpp does not put on the GPU.
+    pub threads: NonZeroU16,
 }
 
 /// Which translation engine to use.
@@ -151,13 +160,19 @@ pub enum Engine {
 
 /// Opens a translator for a pair, failing now rather than mid-session if the
 /// pair cannot be translated.
-pub fn open(engine: Engine, store: &ModelStore, pair: &Pair, opus: OpusSettings) -> Result<Box<dyn Translator>> {
+pub fn open(
+    engine: Engine,
+    store: &ModelStore,
+    pair: &Pair,
+    opus: OpusSettings,
+    gemma: GemmaSettings,
+) -> Result<Box<dyn Translator>> {
     let (from, to) = (pair.from(), pair.to());
     Ok(match engine {
         #[cfg(target_os = "macos")]
         Engine::Apple => Box::new(apple::AppleTranslator::open(from, to)?),
         Engine::OpusMt => Box::new(opus_mt::OpusMt::open(&store.opus_mt(opus.size, from, to)?, to, opus.threads)?),
-        Engine::Gemma => Box::new(gemma::Gemma::open(&store.translategemma()?, from, to, 4)?),
+        Engine::Gemma => Box::new(gemma::Gemma::open(&store.translategemma()?, from, to, gemma.threads)?),
     })
 }
 
