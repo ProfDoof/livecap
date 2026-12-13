@@ -5,6 +5,7 @@ mod folders;
 mod gui;
 mod models;
 mod narrow_path;
+mod recording;
 mod session;
 mod transcribe;
 mod transcript;
@@ -193,6 +194,11 @@ struct TuningArgs {
     /// Show how long each caption and translation took.
     #[arg(long)]
     stats: bool,
+    /// When the session ends, save its last minute of audio, and the captions
+    /// of that stretch, into this folder: for debugging, and replayable with
+    /// `livecap file`.
+    #[arg(long, value_name = "FOLDER")]
+    save_audio: Option<PathBuf>,
 }
 
 impl TuningArgs {
@@ -504,6 +510,14 @@ fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tu
     ctrlc::set_handler(stop).context("could not catch Ctrl-C")?;
 
     let mut display = Display::new(tuning.stats);
+    let save = || {
+        if let Some(dir) = &tuning.save_audio {
+            match session.recent().save(dir) {
+                Ok(wav) => eprintln!("Saved the last {} s of audio to {}", recording::KEEP.as_secs(), wav.display()),
+                Err(e) => eprintln!("Could not save the audio: {e:#}"),
+            }
+        }
+    };
     for update in updates {
         match update {
             Update::Note(note) => eprintln!("Note: {note}"),
@@ -514,10 +528,12 @@ fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tu
                 if dropped_buffers > 0 {
                     eprintln!("{dropped_buffers} audio buffers were dropped because recognition fell behind.");
                 }
+                save();
                 return Ok(());
             }
             Update::Failed(e) => {
                 display.end();
+                save();
                 return Err(anyhow!(e));
             }
         }

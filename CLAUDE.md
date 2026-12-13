@@ -23,6 +23,7 @@ Everything runs offline once models are downloaded.
   | Branch | Contents |
   |---|---|
   | `feature/packaging` | installers |
+  | `feature/debug-recordings` | the last minute of audio, saved for debugging |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -122,6 +123,19 @@ The GUI's Models section does the same.
   SHA-256. Files with no Hugging Face copy from their makers (Silero VAD) are
   mirrored at huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same
   way.
+
+## Debug recordings
+
+Sessions keep their last minute of audio in memory, as recognition heard it
+(mono 16 kHz), with the settled captions and translations of that stretch.
+Nothing reaches the disk unless it is saved:
+
+- the window's "Save audio" button, or "Save the Last Minute of Audio" in the
+  Mac menu bar, saves into `recordings` in the data folder;
+- `livecap run|file --save-audio <folder>` saves when the session ends.
+
+Each save is a `.wav` and a `.txt` with the captions and a `livecap file`
+command that replays it with the same settings.
 
 ## Translation engines and defaults
 

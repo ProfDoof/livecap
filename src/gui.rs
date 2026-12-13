@@ -7,6 +7,7 @@ mod models_panel;
 
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, unbounded};
@@ -14,6 +15,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
+use crate::recording::{self, Recent};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
@@ -38,6 +40,16 @@ pub fn show_error(message: &str) {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = message;
+}
+
+/// Shows a file in Finder or Explorer; failing to is not worth reporting.
+fn reveal(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 
 /// Runs the window until it is closed. Must be called on the main thread.
@@ -262,6 +274,9 @@ struct App {
     languages: Vec<Lang>,
     /// Notes and the last error, shown under the toolbar.
     messages: Vec<String>,
+    /// The latest session's last minute of audio, kept after it ends so it
+    /// can still be saved, until the next session starts.
+    recent: Option<Arc<Recent>>,
     show_settings: bool,
     models: ModelsPanel,
     /// The first launch's choice of language packs, shown in place of the
@@ -335,6 +350,7 @@ impl App {
             transcript: Transcript::new(KEEP_LINES),
             languages: Vec::new(),
             messages: Vec::new(),
+            recent: None,
             show_settings: true,
             #[cfg(windows)]
             tray: None,
@@ -394,6 +410,7 @@ impl App {
             Ok(session) => {
                 self.transcript.clear();
                 self.languages = languages;
+                self.recent = Some(session.recent());
                 self.active = Some(Active { updates, status: Status::Loading(session) });
                 self.show_settings = false;
             }
@@ -401,6 +418,22 @@ impl App {
                 self.show_settings = true;
                 self.messages.push(format!("{e:#}"));
             }
+        }
+    }
+
+    /// Saves the last minute of audio into the recordings folder and shows
+    /// the file, or says why it could not.
+    fn save_recording(&mut self) {
+        let saved = match &self.recent {
+            None => Err(anyhow!("there is no audio to save until captions have been started")),
+            Some(recent) => recording::default_dir().and_then(|dir| recent.save(&dir)),
+        };
+        match saved {
+            Ok(wav) => {
+                self.messages.push(format!("Saved the last minute of audio to {}", wav.display()));
+                reveal(&wav);
+            }
+            Err(e) => self.messages.push(format!("Could not save the audio: {e:#}")),
         }
     }
 
@@ -466,6 +499,7 @@ impl App {
                     self.show_settings = true;
                     macos::move_here(frame);
                 }
+                MenuAction::SaveRecording => self.save_recording(),
                 MenuAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -564,6 +598,12 @@ impl App {
             ui.toggle_value(&mut self.show_settings, "⚙ Settings");
             if ui.button("Clear").clicked() {
                 self.transcript.clear();
+            }
+            let save = ui
+                .add_enabled(self.recent.is_some(), egui::Button::new("Save audio"))
+                .on_hover_text("Save the last minute of audio and its captions, for debugging");
+            if save.clicked() {
+                self.save_recording();
             }
             let status = match self.active.as_ref().map(|a| &a.status) {
                 None => "Stopped".to_owned(),
@@ -1040,6 +1080,7 @@ mod macos {
         ToggleAllSpaces,
         Settings,
         Quit,
+        SaveRecording,
     }
 
     impl MenuAction {
@@ -1050,6 +1091,7 @@ mod macos {
                 3 => Self::ToggleAllSpaces,
                 4 => Self::Settings,
                 5 => Self::Quit,
+                6 => Self::SaveRecording,
                 _ => return None,
             })
         }
