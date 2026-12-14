@@ -29,7 +29,7 @@ use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
 use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
-use speak::{Speaker, Voice};
+use speak::{SpeakSession, Speaker};
 use translate::{Engine, Lang, Languages, Partials, Translation};
 
 #[derive(Parser)]
@@ -595,12 +595,7 @@ fn save_audio(tuning: &TuningArgs, recent: &recording::Recent) {
     }
 }
 
-/// How far speech may fall behind before what is waiting is dropped, so the
-/// listener hears what is being said now rather than a minute ago.
-const MAX_SPEECH_BEHIND: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// Listens to a microphone and speaks each translated phrase into `output`
-/// until Ctrl-C is pressed.
+/// Listens and speaks each translated phrase into `output` until Ctrl-C is pressed.
 fn run_speak(
     store: &ModelStore,
     source: Source,
@@ -610,121 +605,41 @@ fn run_speak(
     voice_threads: NonZeroU16,
     tuning: &TuningArgs,
 ) -> Result<()> {
-    use std::time::Instant;
-
     let to = settings.languages.to().first().cloned().context("no language to speak")?;
     eprintln!("Loading models…");
-    let voice = Voice::open(&store.voice()?, &to, speaker, voice_threads)?;
-
-    // The output stream lives on the thread that speaks, which opens it. Each
-    // phrase goes with the time it was translated, to tell how late it would
-    // be heard. What the thread has to say comes back as `spoken`, so it is
-    // printed around the captions being redrawn rather than into them.
-    let (say, said) = unbounded::<(Text, Instant)>();
-    let (spoken_tx, spoken) = unbounded::<String>();
-    let (opened_tx, opened) = crossbeam_channel::bounded(1);
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let wanted = output.to_owned();
-    let stats = tuning.stats;
-    let stopping = interrupted.clone();
-    let speaking = std::thread::Builder::new().name("speak".into()).spawn(move || {
-        let output = match playback::Output::open(&wanted) {
-            Ok(output) => {
-                let _ = opened_tx.send(Ok(output.device_name.clone()));
-                output
-            }
-            Err(e) => return drop(opened_tx.send(Err(e))),
-        };
-        for (text, translated) in said {
-            if stopping.load(Ordering::Relaxed) {
-                break;
-            }
-            // Counts both what is still to be heard and how long this phrase
-            // waited for the voice, which may be slower than the speaker.
-            // Somewhat late is spoken faster; too late is skipped.
-            let late = translated.elapsed() + output.backlog();
-            if late > MAX_SPEECH_BEHIND {
-                let _ = spoken_tx.send(format!("Skipped a phrase that would have been heard {} s late.", late.as_secs()));
-                continue;
-            }
-            let speed = speak::catch_up_speed(late, MAX_SPEECH_BEHIND);
-            let began = Instant::now();
-            match voice.say(&text, speed).and_then(|speech| output.play(&speech)) {
-                Ok(()) if stats => {
-                    let faster = if speed > 1.0 { format!(", {speed:.2}x to catch up") } else { String::new() };
-                    drop(spoken_tx.send(format!("           (voiced in {} ms{faster})", began.elapsed().as_millis())))
-                }
-                Ok(()) => {}
-                Err(e) => drop(spoken_tx.send(format!("Could not speak {:?}: {e:#}", text.as_str()))),
-            }
-        }
-        // Stopped with Ctrl-C: only the phrase being heard is finished.
-        if stopping.load(Ordering::Relaxed) {
-            output.skip_waiting();
-        }
-        let until = Instant::now() + MAX_SPEECH_BEHIND;
-        while !output.backlog().is_zero() && Instant::now() < until {
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    })?;
-    let device = opened.recv().context("the speaking thread ended")??;
-    // Voicemeeter's inputs reach meeting apps as its "Voicemeeter Out" microphones.
-    if !["blackhole", "cable", "virtual", "loopback", "voicemeeter"].iter().any(|v| device.to_lowercase().contains(v)) {
-        eprintln!("Note: {device} does not look like a virtual microphone, so a meeting app cannot hear it.");
-    }
-
     let (tx, updates) = unbounded();
-    let session = LiveSession::start(store.clone(), source, settings, tuning.tuning(), move |u| {
+    let session = SpeakSession::start(store.clone(), source, settings, tuning.tuning(), speaker, voice_threads, output, move |u| {
         let _ = tx.send(u);
     })?;
-    let stop = session.stopper();
-    ctrlc::set_handler(move || {
-        interrupted.store(true, Ordering::Relaxed);
-        stop();
-    })
-    .context("could not catch Ctrl-C")?;
+    if !speak::is_virtual_mic(&session.output) {
+        eprintln!("Note: {} does not look like a virtual microphone, so a meeting app cannot hear it.", session.output);
+    }
+    ctrlc::set_handler(session.interrupter()).context("could not catch Ctrl-C")?;
 
     let mut display = Display::new(tuning.stats);
-    // Stops listening to the speaking thread if it ends early (it panicked).
-    let mut lines = spoken.clone();
-    let result = loop {
-        let update = crossbeam_channel::select! {
-            recv(updates) -> update => match update {
-                Ok(update) => update,
-                Err(_) => break Err(anyhow!("the session ended without reporting why")),
-            },
-            recv(lines) -> line => {
-                match line {
-                    Ok(line) => display.note(&line),
-                    Err(_) => lines = crossbeam_channel::never(),
-                }
-                continue;
-            }
-        };
+    let mut result = Err(anyhow!("the session ended without reporting why"));
+    for update in updates {
         match update {
+            // Notes come from the speaking thread too, at any moment: printed
+            // above the speech in progress, not into it.
             Update::Note(note) => display.note(&format!("Note: {note}")),
-            Update::Listening { device: mic } => eprintln!("Listening to {mic}, speaking {to} into {device}. Press Ctrl-C to stop.\n"),
-            Update::Event(event) => {
-                if let Event::Translated(Translation::Final(t)) = &event
-                    && let Ok(text) = &t.outcome
-                {
-                    let _ = say.send((text.clone(), Instant::now()));
-                }
-                display.show(&event);
+            Update::Listening { device } => {
+                eprintln!("Listening to {device}, speaking {to} into {}. Press Ctrl-C to stop.\n", session.output)
             }
-            Update::Stopped { .. } => break Ok(()),
-            Update::Failed(e) => break Err(anyhow!(e)),
+            Update::Event(event) => display.show(&event),
+            Update::Stopped { .. } => {
+                result = Ok(());
+                break;
+            }
+            Update::Failed(e) => {
+                result = Err(anyhow!(e));
+                break;
+            }
         }
-    };
+    }
     display.end();
     save_audio(tuning, &session.recent());
-    // The thread finishes what is queued (on Ctrl-C, only the phrase being
-    // heard), then drops its sender, which ends this loop.
-    drop(say);
-    for line in spoken {
-        eprintln!("{line}");
-    }
-    let _ = speaking.join();
+    session.finish();
     result
 }
 

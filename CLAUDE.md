@@ -24,6 +24,7 @@ Everything runs offline once models are downloaded.
   | Branch | Contents |
   |---|---|
   | `feature/speak` | Speak for me on the command line: translations spoken into a virtual microphone |
+  | `feature/speak-gui` | Speak for me in the window |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -156,6 +157,13 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   3 s after it was translated is spoken faster (up to 1.25x at 10 s); past
   10 s it is skipped. Lateness counts the audio still queued and the wait for
   the voice. Skipping never cuts off the phrase being heard.
+- In the window (feature/speak-gui): Settings has a "Captions" / "Speak for
+  me" choice. Speaking settings are kept apart from caption settings. The
+  toolbar and the Mac menu bar have Mute, which also drops what is queued.
+  Voice preview plays on the default output, for the user's own ears.
+- `LIVECAP_SETTINGS_FILE=<path>` makes the window keep its settings in another
+  file, for trying a build beside the installed app: otherwise the two
+  overwrite each other's settings.
 
 ## Translation engines and defaults
 

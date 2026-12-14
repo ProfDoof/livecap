@@ -61,6 +61,7 @@ private enum MenuAction: Int32 {
     case settings = 4
     case quit = 5
     case saveRecording = 6
+    case toggleMute = 7
 }
 
 /// The menu bar icon and its menu. Clicks are passed to Rust as action numbers.
@@ -69,12 +70,14 @@ private final class MenuBar: NSObject {
     let callback: @convention(c) (Int32) -> Void
     let toggleCaptions = NSMenuItem(title: "Start Captions", action: nil, keyEquivalent: "")
     let allSpaces = NSMenuItem(title: "Show on Every Space", action: nil, keyEquivalent: "")
+    let mute = NSMenuItem(title: "Mute Speaking", action: nil, keyEquivalent: "")
 
     init(_ callback: @escaping @convention(c) (Int32) -> Void) {
         self.callback = callback
         super.init()
         let menu = NSMenu()
         add(toggleCaptions, .toggleCaptions, to: menu)
+        add(mute, .toggleMute, to: menu)
         add(NSMenuItem(title: "Move Window to This Space", action: nil, keyEquivalent: ""), .moveHere, to: menu)
         add(allSpaces, .toggleAllSpaces, to: menu)
         menu.addItem(.separator())
@@ -83,7 +86,7 @@ private final class MenuBar: NSObject {
         menu.addItem(.separator())
         add(NSMenuItem(title: "Quit livecap", action: nil, keyEquivalent: "q"), .quit, to: menu)
         item.menu = menu
-        update(running: false, allSpaces: false)
+        update(running: false, allSpaces: false, speakMode: false, canMute: false, muted: false)
     }
 
     private func add(_ entry: NSMenuItem, _ action: MenuAction, to menu: NSMenu) {
@@ -97,10 +100,13 @@ private final class MenuBar: NSObject {
         callback(Int32(sender.tag))
     }
 
-    func update(running: Bool, allSpaces on: Bool) {
-        toggleCaptions.title = running ? "Stop Captions" : "Start Captions"
+    func update(running: Bool, allSpaces on: Bool, speakMode: Bool, canMute: Bool, muted: Bool) {
+        let what = speakMode ? "Speaking" : "Captions"
+        toggleCaptions.title = running ? "Stop \(what)" : "Start \(what)"
         allSpaces.state = on ? .on : .off
-        let symbol = running ? "captions.bubble.fill" : "captions.bubble"
+        mute.isHidden = !canMute
+        mute.state = muted ? .on : .off
+        let symbol = !running ? "captions.bubble" : speakMode ? (muted ? "mic.slash.fill" : "mic.fill") : "captions.bubble.fill"
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "livecap")
         image?.isTemplate = true  // drawn in the menu bar's own colour
         item.button?.image = image
@@ -115,10 +121,11 @@ public func livecapMenuBarInstall(_ callback: @escaping @convention(c) (Int32) -
     menuBar = MenuBar(callback)
 }
 
-/// Shows whether captions are running and where the window lives.
+/// Shows whether captions or speaking are running, whether speaking is muted,
+/// and where the window lives.
 @_cdecl("livecap_menu_bar_update")
-public func livecapMenuBarUpdate(_ running: Bool, _ allSpaces: Bool) {
-    menuBar?.update(running: running, allSpaces: allSpaces)
+public func livecapMenuBarUpdate(_ running: Bool, _ allSpaces: Bool, _ speakMode: Bool, _ canMute: Bool, _ muted: Bool) {
+    menuBar?.update(running: running, allSpaces: allSpaces, speakMode: speakMode, canMute: canMute, muted: muted)
 }
 
 /// Shows an error in a dialog and waits for it to be dismissed: for errors

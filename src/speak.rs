@@ -6,15 +6,29 @@
 
 use std::fmt;
 use std::str::FromStr;
-use std::time::Duration;
+use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use crossbeam_channel::{Sender, bounded, unbounded};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 
 use crate::audio::SampleRate;
+use crate::capture::Source;
 use crate::caption::Text;
-use crate::models::VoiceModel;
-use crate::translate::Lang;
+use crate::models::{ModelStore, VoiceModel};
+use crate::playback::Output;
+use crate::recording::Recent;
+use crate::session::{Event, LiveSession, TranslateSettings, Update};
+use crate::transcribe::Tuning;
+use crate::translate::{Lang, Partials, Translation};
+
+/// How far speech may fall behind before what is waiting is dropped, so the
+/// listener hears what is being said now rather than a minute ago.
+pub const MAX_BEHIND: Duration = Duration::from_secs(10);
 
 /// The languages Supertonic 3 speaks, by their primary language subtag.
 const LANGUAGES: [&str; 31] = [
@@ -36,6 +50,25 @@ impl Speaker {
 
     pub fn new(n: u8) -> Option<Self> {
         (n < Self::COUNT).then_some(Self(n))
+    }
+}
+
+impl Speaker {
+    pub fn all() -> impl Iterator<Item = Self> {
+        (0..Self::COUNT).map(Self)
+    }
+}
+
+impl serde::Serialize for Speaker {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u8(self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Speaker {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let n = u8::deserialize(d)?;
+        Self::new(n).ok_or_else(|| serde::de::Error::custom(format!("no voice {n}")))
     }
 }
 
@@ -145,6 +178,185 @@ pub fn catch_up_speed(late: Duration, skip_after: Duration) -> f32 {
         return 1.0;
     }
     1.0 + (FASTEST - 1.0) * (over.as_secs_f32() / range).min(1.0)
+}
+
+/// CPU threads for the voice, unless told otherwise.
+pub const VOICE_THREADS: NonZeroU16 = NonZeroU16::new(4).unwrap();
+
+/// What the speaking thread is told.
+enum Say {
+    /// A phrase, with when it was translated.
+    Text(Text, Instant),
+    /// Drop everything not yet heard.
+    Clear,
+}
+
+/// Listens, translates each finished phrase into one language, and speaks it
+/// into an output device. Reports like a [`LiveSession`], with a note when
+/// speech is skipped or fails.
+pub struct SpeakSession {
+    live: LiveSession,
+    say: Sender<Say>,
+    muted: Arc<AtomicBool>,
+    /// Stopped with Ctrl-C: only the phrase being heard is finished.
+    interrupted: Arc<AtomicBool>,
+    speaking: thread::JoinHandle<()>,
+    /// The output device, with its format.
+    pub output: String,
+}
+
+impl SpeakSession {
+    /// Loads the voice and opens `output` before listening starts, so a
+    /// missing voice or device is reported at once. Only finished phrases are
+    /// translated and spoken. `translate` must have exactly one target.
+    pub fn start(
+        store: ModelStore,
+        source: Source,
+        mut translate: TranslateSettings,
+        tuning: Tuning,
+        speaker: Speaker,
+        threads: NonZeroU16,
+        output: &str,
+        out: impl Fn(Update) + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let [to] = translate.languages.to() else { bail!("speaking needs exactly one language to speak") };
+        let voice = Voice::open(&store.voice()?, to, speaker, threads)?;
+        translate.partials = Partials::Off;
+        let out = Arc::new(out);
+
+        // The output stream lives on the thread that speaks, which opens it.
+        let (say, said) = unbounded::<Say>();
+        let (opened_tx, opened) = bounded(1);
+        let wanted = output.to_owned();
+        let notes = out.clone();
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let stopping = interrupted.clone();
+        let speaking = thread::Builder::new().name("speak".into()).spawn(move || {
+            let output = match Output::open(Some(&wanted)) {
+                Ok(output) => {
+                    let _ = opened_tx.send(Ok(output.device_name.clone()));
+                    output
+                }
+                Err(e) => return drop(opened_tx.send(Err(e))),
+            };
+            for message in said {
+                let (text, translated) = match message {
+                    Say::Text(text, translated) => (text, translated),
+                    Say::Clear => {
+                        output.clear();
+                        continue;
+                    }
+                };
+                if stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Counts both what is still to be heard and how long this
+                // phrase waited for the voice, which may be slower than the
+                // speaker. Somewhat late is spoken faster; too late is skipped.
+                let late = translated.elapsed() + output.backlog();
+                if late > MAX_BEHIND {
+                    notes(Update::Note(format!("Skipped a phrase that would have been heard {} s late.", late.as_secs())));
+                    continue;
+                }
+                let speed = catch_up_speed(late, MAX_BEHIND);
+                if let Err(e) = voice.say(&text, speed).and_then(|speech| output.play(&speech)) {
+                    notes(Update::Note(format!("Could not speak {:?}: {e:#}", text.as_str())));
+                }
+            }
+            if stopping.load(Ordering::Relaxed) {
+                output.skip_waiting();
+            }
+            // Let the last phrase finish.
+            let until = Instant::now() + MAX_BEHIND;
+            while !output.backlog().is_zero() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(50));
+            }
+        })?;
+        let output = opened.recv().context("the speaking thread ended")??;
+
+        let muted = Arc::new(AtomicBool::new(false));
+        let (speak, quiet) = (say.clone(), muted.clone());
+        let live = LiveSession::start(store, source, translate, tuning, move |update| {
+            if let Update::Event(Event::Translated(Translation::Final(t))) = &update
+                && let Ok(text) = &t.outcome
+                && !quiet.load(Ordering::Relaxed)
+            {
+                let _ = speak.send(Say::Text(text.clone(), Instant::now()));
+            }
+            out(update);
+        })?;
+        Ok(Self { live, say, muted, interrupted, speaking, output })
+    }
+
+    /// While muted, nothing more is spoken, and what is waiting is dropped.
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+        if muted {
+            let _ = self.say.send(Say::Clear);
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    pub fn recent(&self) -> Arc<Recent> {
+        self.live.recent()
+    }
+
+    /// For Ctrl-C: stops listening, finishes the phrase being heard and drops
+    /// the rest. (At the end of a file, [`Self::finish`] speaks everything.)
+    pub fn interrupter(&self) -> impl Fn() + Send + 'static {
+        let (interrupted, stop) = (self.interrupted.clone(), self.live.stopper());
+        move || {
+            interrupted.store(true, Ordering::Relaxed);
+            stop();
+        }
+    }
+
+    /// Stops listening; phrases already translated are still spoken.
+    pub fn stop(&self) {
+        self.live.stop();
+    }
+
+    /// Stops, and waits until the last phrase has been heard (at most
+    /// [`MAX_BEHIND`] after the session reports it stopped).
+    pub fn finish(self) {
+        let Self { live, say, speaking, .. } = self;
+        drop(live);
+        drop(say);
+        let _ = speaking.join();
+    }
+}
+
+/// Says a short sentence in `lang` on the default output device, so the
+/// user can hear a voice before choosing it. Blocks until it has been heard.
+pub fn preview(store: &ModelStore, lang: &Lang, speaker: Speaker) -> Result<()> {
+    let voice = Voice::open(&store.voice()?, lang, speaker, VOICE_THREADS)?;
+    let sample = match primary(lang) {
+        "es" => "Hola a todos, así sonará mi voz en la reunión.",
+        "fr" => "Bonjour à tous, voici à quoi ressemblera ma voix pendant la réunion.",
+        "de" => "Hallo zusammen, so wird meine Stimme im Meeting klingen.",
+        "it" => "Ciao a tutti, così suonerà la mia voce nella riunione.",
+        "pt" => "Olá a todos, assim vai soar a minha voz na reunião.",
+        _ => "Hello everyone, this is how my voice will sound in the meeting.",
+    };
+    let speech = voice.say(&Text::new(sample).expect("the samples are not empty"), 1.0)?;
+    let output = Output::open(None)?;
+    output.play(&speech)?;
+    while !output.backlog().is_zero() {
+        thread::sleep(Duration::from_millis(50));
+    }
+    // The device's own buffer still holds the end.
+    thread::sleep(Duration::from_millis(200));
+    Ok(())
+}
+
+/// Whether a device name looks like a virtual microphone a meeting app can hear.
+pub fn is_virtual_mic(name: &str) -> bool {
+    let name = name.to_lowercase();
+    // Voicemeeter's inputs reach meeting apps as its "Voicemeeter Out" microphones.
+    ["blackhole", "cable", "virtual", "loopback", "voicemeeter"].iter().any(|v| name.contains(v))
 }
 
 fn primary(lang: &Lang) -> &str {
