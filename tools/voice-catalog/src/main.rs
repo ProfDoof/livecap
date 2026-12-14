@@ -148,10 +148,16 @@ fn dataset_licence(card: &str) -> Option<Licence> {
         Licence::DataBakerNonCommercial
     } else if has("blizzard") {
         Licence::Blizzard2013
-    } else if (has("by-nc-sa") || has("by nc-sa")) && has("4.0") {
-        Licence::CcByNcSa4
-    } else if (has("by-nc") || has("by nc")) && has("4.0") {
-        Licence::CcByNc4
+    } else if non_commercial(s) {
+        // Decided before any ShareAlike or Attribution match below, which
+        // would otherwise read it as fit for any use. Only the 4.0 licences
+        // are known; any other leaves the voice out.
+        let share_alike = ["-sa", " sa ", "sharealike", "share-alike", "share alike"].iter().any(|p| has(p));
+        match (has("4.0"), share_alike) {
+            (true, true) => Licence::CcByNcSa4,
+            (true, false) => Licence::CcByNc4,
+            (false, _) => return None,
+        }
     } else if has("cc0") {
         Licence::Cc0
     } else if has("public domain") {
@@ -183,6 +189,11 @@ fn dataset_licence(card: &str) -> Option<Licence> {
     } else {
         return None;
     })
+}
+
+/// Whether a licence line, in lower case, restricts use to non-commercial.
+fn non_commercial(s: &str) -> bool {
+    ["by-nc", "by nc", "noncommercial", "non-commercial", "non commercial", "cc-nc"].iter().any(|p| s.contains(p))
 }
 
 /// What the voice was trained from: `Ok(None)` when from scratch, `Err`
@@ -325,4 +336,28 @@ fn main() -> Result<()> {
     std::fs::write(OUT, out)?;
     eprintln!("wrote {OUT}: {} voices ({counts:?}), {} left out", entries.len(), left_out.len());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(line: &str) -> Option<Licence> {
+        dataset_licence(&format!("# Model card\n\n* License: {line}\n"))
+    }
+
+    #[test]
+    fn non_commercial_licences_are_never_read_as_any_use() {
+        assert_eq!(read("CC BY-NC-SA 4.0"), Some(Licence::CcByNcSa4));
+        assert_eq!(read("Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International"), Some(Licence::CcByNcSa4));
+        assert_eq!(read("Attribution-NonCommercial 4.0"), Some(Licence::CcByNc4));
+        assert_eq!(read("CC BY-NC 4.0"), Some(Licence::CcByNc4));
+        // Unknown versions are left out, not taken for ShareAlike 3.0.
+        assert_eq!(read("CC BY-NC-SA 3.0"), None);
+        assert_eq!(read("Attribution-NonCommercial-ShareAlike 3.0"), None);
+        // And the others still read as before.
+        assert_eq!(read("CC BY-SA 4.0"), Some(Licence::CcBySa4));
+        assert_eq!(read("Attribution-ShareAlike 3.0"), Some(Licence::CcBySa3));
+        assert_eq!(read("CC0"), Some(Licence::Cc0));
+    }
 }
