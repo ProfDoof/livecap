@@ -116,6 +116,7 @@ struct SpeakForm {
     to: Option<Lang>,
     #[serde(deserialize_with = "lenient")]
     engine: Engine,
+    #[serde(serialize_with = "save_voice", deserialize_with = "load_voice")]
     voice: VoiceChoice,
     /// The virtual microphone to speak into.
     output: Option<String>,
@@ -132,6 +133,27 @@ impl Default for SpeakForm {
             output: None,
         }
     }
+}
+
+/// Saves a voice as text, such as `piper:es_ES-davefx-medium`.
+fn save_voice<S: serde::Serializer>(voice: &VoiceChoice, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&voice.to_string())
+}
+
+/// Reads a saved voice. One saved by an older livecap (a Supertonic number),
+/// or no longer installed or offered, becomes the default voice, so the rest
+/// of the settings are kept rather than all reset.
+fn load_voice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<VoiceChoice, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match <Saved as serde::Deserialize>::deserialize(d)? {
+        Saved::Text(text) => text.parse().unwrap_or_default(),
+        Saved::Other(_) => VoiceChoice::default(),
+    })
 }
 
 impl SpeakForm {
@@ -1885,5 +1907,34 @@ mod windows {
             assert_ne!(icon_pixels(Look::Running), pixels, "running looks different");
             assert_ne!(icon_pixels(Look::Muted), icon_pixels(Look::Running), "muted looks different");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_before_voice_choices_keep_everything_else() {
+        // As livecap saved them when the voice was a Supertonic speaker number.
+        // Opus-MT rather than Apple, which only Mac builds know.
+        let old = r#"(mode:Speak,speak:(mic:None,from:"en",to:"es",engine:OpusMt,voice:8,output:Some("BlackHole 16ch")),source:System,device:None,from:"en",to:"",engine:OpusMt,partials:Auto,opus_size:Big)"#;
+        let form: Form = ron::from_str(old).unwrap();
+        assert!(form.mode == Mode::Speak);
+        assert_eq!(form.speak.output.as_deref(), Some("BlackHole 16ch"));
+        assert_eq!(form.speak.voice, VoiceChoice::default());
+    }
+
+    #[test]
+    fn voices_are_saved_as_text_and_read_back() {
+        let mut form = Form::default();
+        form.speak.voice = "piper:es_ES-davefx-medium".parse().unwrap();
+        let saved = ron::to_string(&form).unwrap();
+        assert!(saved.contains(r#"voice:"piper:es_ES-davefx-medium""#), "{saved}");
+        let read: Form = ron::from_str(&saved).unwrap();
+        assert_eq!(read.speak.voice, form.speak.voice);
+        // A voice no longer offered falls back to the default.
+        let gone = saved.replace("es_ES-davefx-medium", "xx_XX-nobody-low");
+        assert_eq!(ron::from_str::<Form>(&gone).unwrap().speak.voice, VoiceChoice::default());
     }
 }

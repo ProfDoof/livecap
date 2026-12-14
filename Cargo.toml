@@ -35,6 +35,10 @@ tar = "0.4.46"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
 
+[dev-dependencies]
+# To check that saved settings (which eframe writes as RON) still load.
+ron = "0.12"
+
 [build-dependencies]
 # For data/piper-voices.toml, which build.rs turns into code.
 serde = { version = "1.0.230", features = ["derive"] }
