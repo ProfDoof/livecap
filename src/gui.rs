@@ -5,7 +5,7 @@
 //! into a virtual microphone, showing what was heard and said.
 
 mod lang_pick;
-mod models_panel;
+mod models_window;
 
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use crate::speak::{self, SpeakSession, Speaker, VoiceChoice};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
-use models_panel::{ModelsPanel, Setup, SetupOutcome};
+use models_window::{ModelsWindow, Request, Setup, SetupOutcome, Shared, Tab};
 
 /// How many settled lines to keep on screen and in memory.
 const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
@@ -410,7 +410,7 @@ struct App {
     /// can still be saved, until the next session starts.
     recent: Option<Arc<Recent>>,
     show_settings: bool,
-    models: ModelsPanel,
+    models: ModelsWindow,
     /// The first launch's choice of language packs, shown in place of the
     /// captions until speech recognition is installed or it is skipped.
     setup: Option<Setup>,
@@ -458,7 +458,7 @@ impl App {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         }
         let autostart = form.play.is_some();
-        let models = ModelsPanel::new(store.clone(), &cc.egui_ctx);
+        let models = ModelsWindow::new(store.clone(), &cc.egui_ctx);
         let mut app = Self {
             setup: (!models.has_speech()).then(Setup::new),
             models,
@@ -511,6 +511,14 @@ impl App {
                 .into_iter()
                 .map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang })
                 .collect();
+            // The natural voices first: Premium, then Enhanced, then the rest.
+            let rank = |v: &VoiceChoice| match v {
+                VoiceChoice::Apple { id, .. } if id.contains(".premium.") => 0,
+                VoiceChoice::Apple { id, .. } if id.contains(".enhanced.") => 1,
+                VoiceChoice::Apple { id, .. } if id.starts_with("com.apple.voice.") => 2,
+                _ => 3,
+            };
+            self.system_voices.sort_by_key(rank);
         }
         match capture::device_names(self.form.source) {
             Ok(names) => self.devices = names,
@@ -547,8 +555,8 @@ impl App {
             return;
         }
         if !self.models.has_speech() {
-            self.show_settings = true;
-            return self.messages.push("Download speech recognition under Models first.".into());
+            self.open_models();
+            return self.messages.push("Download speech recognition in the Models window first.".into());
         }
         let (tx, updates) = unbounded();
         let repaint = ctx.clone();
@@ -657,13 +665,16 @@ impl App {
 
     /// Plays the chosen voice on this computer's speakers or headphones.
     fn preview_voice(&self) {
+        match self.form.speak.target() {
+            Ok(lang) => self.preview(self.form.speak.voice.clone(), lang),
+            Err(e) => drop(self.notes.0.send(format!("{e:#}"))),
+        }
+    }
+
+    /// Plays `voice` speaking `lang` on this computer's speakers or headphones.
+    fn preview(&self, voice: VoiceChoice, lang: Lang) {
         use std::sync::atomic::Ordering;
-        let speak = &self.form.speak;
-        let lang = match speak.target() {
-            Ok(lang) => lang,
-            Err(e) => return drop(self.notes.0.send(format!("{e:#}"))),
-        };
-        let (store, voice, notes, previewing) = (self.store.clone(), speak.voice.clone(), self.notes.0.clone(), self.previewing.clone());
+        let (store, notes, previewing) = (self.store.clone(), self.notes.0.clone(), self.previewing.clone());
         let permit = self.permit();
         previewing.store(true, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
@@ -776,6 +787,7 @@ impl App {
                 }
                 MenuAction::SaveRecording => self.save_recording(),
                 MenuAction::ToggleMute => self.toggle_mute(),
+                MenuAction::Models => self.open_models(),
                 MenuAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -926,7 +938,7 @@ impl App {
                 ui.add_enabled_ui(can_speak, |ui| {
                     ui.selectable_value(&mut self.form.mode, Mode::Speak, "Speak for me")
                         .on_hover_text("Translate what you say and speak it into a meeting app's microphone")
-                        .on_disabled_hover_text("Needs a voice: download one under Models");
+                        .on_disabled_hover_text("Needs a voice: download one in the Models window, under Speech");
                 });
             });
             ui.separator();
@@ -934,8 +946,7 @@ impl App {
         if self.form.mode == Mode::Speak {
             ui.add_enabled_ui(idle, |ui| self.speak_settings(ui));
             ui.separator();
-            let (from, to) = (self.form.speak.from.clone(), self.form.speak.to.clone());
-            self.models.ui(ui, from.as_ref(), to.as_slice(), self.active.is_some());
+            self.models_section(ui);
         } else {
             self.caption_settings(ui, idle);
         }
@@ -992,7 +1003,7 @@ impl App {
                 };
                 let voice = egui::ComboBox::from_id_salt("voice").selected_text(label(&speak.voice)).width(240.0).show_ui(ui, |ui| {
                     if voices.is_empty() {
-                        ui.label("No voice for this language is installed; see Models below, or add a macOS voice in System Settings > Accessibility > Spoken Content.");
+                        ui.label("No voice for this language is installed: open Models below.");
                     }
                     for v in &voices {
                         let usable = allowed || v.terms() != Terms::NonCommercial;
@@ -1030,10 +1041,12 @@ impl App {
             self.preview_voice();
         }
         if more_from.is_some() {
-            self.models.reveal("");
+            self.models.open_at(Tab::Transcription, self.form.speak.from.as_ref(), "", self.form.speak.to.as_ref());
         }
         if let Some(search) = more_into {
-            self.models.reveal(&search);
+            // Every pair from the language spoken, or into the language searched for.
+            let to = Lang::find(&search).map(|l| l.to_string()).unwrap_or_default();
+            self.models.open_at(Tab::Translation, self.form.speak.from.as_ref(), &to, self.form.speak.to.as_ref());
         }
         let warn = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(Color32::from_rgb(255, 190, 90)));
         match &self.form.speak.output {
@@ -1097,13 +1110,13 @@ impl App {
             ui.separator();
             ui.heading("Translate");
             let (heard, into) = (self.heard_options(), self.into_options(self.form.from.as_ref(), self.form.engine));
-            let mut more = None;
+            let (mut more_from, mut more_into) = (None, None);
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
                 let label = ui.label("Spoken language");
-                more = more.take().or(lang_pick::one(ui, "from", &label, &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…")));
+                more_from = lang_pick::one(ui, "from", &label, &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…"));
                 ui.end_row();
                 let label = ui.label("Into");
-                more = more.take().or(lang_pick::many(ui, "to", &label, &mut self.form.to, &into, Some("For more languages…")));
+                more_into = lang_pick::many(ui, "to", &label, &mut self.form.to, &into, Some("For more languages…"));
                 ui.end_row();
                 let label = ui.label("Engine");
                 engine_choice(ui, "engine", &mut self.form.engine).labelled_by(label.id);
@@ -1131,13 +1144,43 @@ impl App {
                 });
                 ui.end_row();
             });
-            if let Some(search) = more {
-                self.models.reveal(&search);
+            if more_from.is_some() {
+                self.models.open_at(Tab::Transcription, self.form.from.as_ref(), "", self.form.speak.to.as_ref());
+            }
+            if let Some(search) = more_into {
+                // Every pair from the spoken language, or into the language searched for.
+                let to = Lang::find(&search).map(|l| l.to_string()).unwrap_or_default();
+                self.models.open_at(Tab::Translation, self.form.from.as_ref(), &to, self.form.speak.to.as_ref());
             }
         });
 
         ui.separator();
-        self.models.ui(ui, self.form.from.as_ref(), &self.form.to, self.active.is_some());
+        self.models_section(ui);
+    }
+
+    fn models_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Models");
+        if !self.models.has_speech() {
+            ui.label(RichText::new("Speech recognition is not installed yet.").color(Color32::from_rgb(255, 190, 90)));
+        }
+        if ui.button("Open Models…").on_hover_text("Download, delete and try models and voices").clicked() {
+            self.open_models();
+        }
+    }
+
+    /// Opens the Models window on the tab that matters most now.
+    fn open_models(&mut self) {
+        let speaking = self.form.mode == Mode::Speak;
+        let tab = if !self.models.has_speech() {
+            Tab::Transcription
+        } else if speaking {
+            Tab::Speech
+        } else {
+            Tab::Translation
+        };
+        let speak = &self.form.speak;
+        let (from, to) = if speaking { (speak.from.as_ref(), speak.to.as_ref()) } else { (self.form.from.as_ref(), self.form.to.first()) };
+        self.models.open_at(tab, from, &to.map(Lang::to_string).unwrap_or_default(), speak.to.as_ref());
     }
 
     fn look_settings(&mut self, ui: &mut egui::Ui) {
@@ -1286,6 +1329,21 @@ impl eframe::App for App {
         if self.form.mode == Mode::Speak && self.active.is_none() && !self.can_speak() {
             self.form.mode = Mode::Captions;
         }
+        // The Models window is drawn here rather than in `ui`, which is
+        // skipped while the caption window is hidden or on another Space.
+        let shared = Shared {
+            non_commercial: &mut self.form.non_commercial,
+            voice: &mut self.form.speak.voice,
+            speak_to: &mut self.form.speak.to,
+            system_voices: &self.system_voices,
+            running: self.active.is_some(),
+            previewing: self.previewing.load(std::sync::atomic::Ordering::Relaxed),
+        };
+        for request in self.models.show(ctx, shared) {
+            match request {
+                Request::Preview(voice, lang) => self.preview(voice, lang),
+            }
+        }
         #[cfg(target_os = "macos")]
         self.menu_bar(ctx, frame);
         #[cfg(windows)]
@@ -1305,7 +1363,7 @@ impl eframe::App for App {
                 .inner;
             match outcome {
                 SetupOutcome::Choosing => self.setup = Some(setup),
-                SetupOutcome::Skipped => {}
+                SetupOutcome::Skipped => self.open_models(),
                 SetupOutcome::Done { languages, gemma } => {
                     // Translate into what was chosen, unless "Into" was already set.
                     if self.form.to.is_empty() {
@@ -1529,6 +1587,7 @@ mod macos {
         Quit,
         SaveRecording,
         ToggleMute,
+        Models,
     }
 
     impl MenuAction {
@@ -1541,6 +1600,7 @@ mod macos {
                 5 => Self::Quit,
                 6 => Self::SaveRecording,
                 7 => Self::ToggleMute,
+                8 => Self::Models,
                 _ => return None,
             })
         }

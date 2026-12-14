@@ -91,11 +91,19 @@ Everything runs offline once models are downloaded.
 - `translategemma`: 8.4 GB
 - Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
 
+The window's Models window (Settings > Open Models…, or Models… in the Mac
+menu bar) does the same, in three tabs: Transcription, Translation and Speech.
+Each row shows the licence and what it allows; non-commercial voices show only
+once the user ticks "Show non-commercial voices" (the same saved setting as
+"Allow non-commercial voices"). It is a second native window (an egui
+immediate viewport) drawn from `logic()`, so it works while the caption window
+is hidden.
+
 `livecap models add --pack es,fr` adds language packs: speech recognition,
 and Opus-MT between English and each language both ways (big where there is
 one; into English only from the languages Parakeet hears).
-
-The GUI's Models section does the same.
+The first launch offers the same, as "Get started" in the caption window,
+while speech recognition is not installed.
 
 - Opus-MT models are pre-converted (int8) at
   huggingface.co/ProfDoof101/livecap-opus-mt-ct2: 156 models, with a

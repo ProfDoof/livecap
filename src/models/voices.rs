@@ -107,7 +107,6 @@ pub struct PiperInfo {
     /// The licence of the voice it was trained from, if any.
     pub base: Option<Licence>,
     /// Where the licence was read.
-    #[allow(dead_code, reason = "for the Models window")]
     pub evidence: &'static str,
 }
 

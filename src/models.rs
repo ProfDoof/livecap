@@ -25,7 +25,7 @@ use anyhow::{Context, Result, bail};
 
 pub use catalog::{Catalog, Model, Offer, OpusPair};
 pub use download::{Cancelled, Progress};
-pub use licence::Terms;
+pub use licence::{Licence, Terms};
 pub use voices::{NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice};
 
 use crate::translate::Lang;
@@ -129,7 +129,7 @@ impl OpusSize {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Base => "base",
             Self::Big => "big",
