@@ -6,6 +6,7 @@
 
 mod lang_pick;
 mod models_window;
+mod placement;
 
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
@@ -88,6 +89,8 @@ pub fn run(store: ModelStore, overrides: TranslateOverrides, play: Option<PathBu
 /// cannot be read as makes those settings fall back to defaults.
 const FORM_KEY: &str = "livecap.form";
 const LOOK_KEY: &str = "livecap.look";
+/// Where the Models window was.
+const MODELS_KEY: &str = "livecap.models_window";
 
 /// What the window does when started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -458,7 +461,11 @@ impl App {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         }
         let autostart = form.play.is_some();
-        let models = ModelsWindow::new(store.clone(), &cc.egui_ctx);
+        let models = ModelsWindow::new(
+            store.clone(),
+            &cc.egui_ctx,
+            cc.storage.and_then(|s| eframe::get_value::<Option<placement::Placement>>(s, MODELS_KEY)).flatten(),
+        );
         let mut app = Self {
             setup: (!models.has_speech()).then(Setup::new),
             models,
@@ -1311,6 +1318,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, FORM_KEY, &self.form.to_save(&self.loaded, &self.launched));
         eframe::set_value(storage, LOOK_KEY, &self.look);
+        eframe::set_value(storage, MODELS_KEY, &self.models.placement());
     }
 
     /// See-through: the panels paint their own, adjustable background.
@@ -1337,6 +1345,7 @@ impl eframe::App for App {
             speak_to: &mut self.form.speak.to,
             system_voices: &self.system_voices,
             running: self.active.is_some(),
+            always_on_top: self.look.always_on_top,
             previewing: self.previewing.load(std::sync::atomic::Ordering::Relaxed),
         };
         for request in self.models.show(ctx, shared) {

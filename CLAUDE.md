@@ -97,7 +97,15 @@ Each row shows the licence and what it allows; non-commercial voices show only
 once the user ticks "Show non-commercial voices" (the same saved setting as
 "Allow non-commercial voices"). It is a second native window (an egui
 immediate viewport) drawn from `logic()`, so it works while the caption window
-is hidden.
+is hidden. It takes the caption window's level (always on top when that
+setting is on), or it would always sit behind it, and is raised when opened.
+Its place and size are saved (`livecap.models_window`) and restored only if
+at least 80 points of its title bar land on a connected display
+(`gui/placement.rs`: `NSScreen` work areas on macOS, `MonitorFromRect` on
+Windows, untested there so far); otherwise it opens at the default place.
+eframe handles the caption window itself: it shrinks the size to the largest
+display, and on macOS drops a saved position whose top-left corner is on no
+display (on Windows it moves it onto one).
 
 `livecap models add --pack es,fr` adds language packs: speech recognition,
 and Opus-MT between English and each language both ways (big where there is

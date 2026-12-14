@@ -12,6 +12,7 @@ use std::thread;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
+use super::placement::Placement;
 use crate::models::{Cancelled, Catalog, Licence, Model, ModelStore, Offer, OpusPair, OpusSize, PiperEntry, Progress, Terms};
 use crate::speak::VoiceChoice;
 use crate::translate::Lang;
@@ -31,6 +32,14 @@ pub enum Tab {
 
 pub struct ModelsWindow {
     pub open: bool,
+    /// Where the window last was, saved with the settings.
+    placement: Option<Placement>,
+    /// Where it opens this time: the saved place if it is still on a
+    /// display, or `None` for the system's default. Fixed while open, as egui
+    /// moves the window whenever its builder changes.
+    opened_at: Option<Placement>,
+    /// Bring the window to the front on the next frame.
+    raise: bool,
     tab: Tab,
     /// The Translation tab's languages, as typed.
     from: String,
@@ -60,6 +69,9 @@ pub struct Shared<'a> {
     pub system_voices: &'a [VoiceChoice],
     /// A session is running, so models cannot be deleted.
     pub running: bool,
+    /// The caption window keeps on top of others, so this window must too,
+    /// or it would always be behind it.
+    pub always_on_top: bool,
     /// A voice preview is playing.
     pub previewing: bool,
 }
@@ -139,10 +151,13 @@ struct LicenceNote {
 impl ModelsWindow {
     /// Shows what is installed and the saved list at once, and fetches the
     /// latest list in the background.
-    pub fn new(store: ModelStore, ctx: &egui::Context) -> Self {
+    pub fn new(store: ModelStore, ctx: &egui::Context, placement: Option<Placement>) -> Self {
         let (events, received) = unbounded();
         let mut window = Self {
             open: false,
+            placement,
+            opened_at: None,
+            raise: false,
             tab: Tab::Transcription,
             from: String::new(),
             to: String::new(),
@@ -165,14 +180,23 @@ impl ModelsWindow {
         window
     }
 
-    /// Opens on `tab`, with the languages in use.
+    /// Opens on `tab`, with the languages in use, in front of other windows.
     pub fn open_at(&mut self, tab: Tab, from: Option<&Lang>, to: &str, voice_lang: Option<&Lang>) {
+        if !self.open {
+            self.opened_at = self.placement.and_then(Placement::on_screen);
+        }
         let code = |lang: Option<&Lang>| lang.map(Lang::to_string).unwrap_or_default();
         self.open = true;
+        self.raise = true;
         self.tab = tab;
         self.from = code(from);
         self.to = to.trim().to_owned();
         self.voice_lang = code(voice_lang);
+    }
+
+    /// Where the window last was, to save.
+    pub fn placement(&self) -> Option<Placement> {
+        self.placement
     }
 
     pub fn installed(&self) -> &BTreeSet<Model> {
@@ -424,14 +448,24 @@ impl ModelsWindow {
         if !self.open {
             return Vec::new();
         }
-        let builder = egui::ViewportBuilder::default()
+        let level = if shared.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+        let mut builder = egui::ViewportBuilder::default()
             .with_title("livecap Models")
             .with_inner_size([760.0, 560.0])
-            .with_min_inner_size([520.0, 320.0]);
+            .with_min_inner_size([520.0, 320.0])
+            .with_window_level(level);
+        if let Some(at) = self.opened_at {
+            builder = builder.with_position(at.position).with_inner_size(at.size);
+        }
+        let id = egui::ViewportId::from_hash_of("models");
         let mut shared = shared;
-        let actions = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("models"), builder, |ui, _| {
-            if ui.ctx().input(|i| i.viewport().close_requested()) {
+        let actions = ctx.show_viewport_immediate(id, builder, |ui, _| {
+            let (closing, placement) = ui.ctx().input(|i| (i.viewport().close_requested(), Placement::of(i.viewport())));
+            if closing {
                 self.open = false;
+            }
+            if placement.is_some() {
+                self.placement = placement;
             }
             let mut actions = Vec::new();
             egui::Panel::top("models-tabs").show(ui, |ui| self.header(ui));
@@ -445,6 +479,9 @@ impl ModelsWindow {
             actions
         });
 
+        if std::mem::take(&mut self.raise) {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        }
         let mut requests = Vec::new();
         for action in actions {
             match action {
