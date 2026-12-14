@@ -105,6 +105,13 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 - **Apple Translation** deadlocks if the main thread blocks on it. On macOS
   the command line runs on a spawned thread and the main thread calls
   `dispatchMain()`.
+- **Parakeet and short phrases:** Parakeet cannot be told the language, and
+  under about 1.5 s of audio it often guesses English or hears nothing, more
+  so in noise. Each phrase is decoded after the last 2 s of earlier speech,
+  keeping only the words that start after it. On unscripted Spanish
+  (CIEMPIESS) with steady noise, English captions fell from 15 to 2 with the
+  same word error rate. Noise removal before recognition (GTCRN, DPDFNet) made
+  word error worse in every noisy test, so it is not used.
 - **TranslateGemma:** the llama.cpp model must be freed before exit. A leaked
   model aborts during Metal cleanup (GGML_ASSERT rsets).
 - **macOS window, in the GUI layer:**
