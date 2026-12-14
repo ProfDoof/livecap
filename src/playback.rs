@@ -80,7 +80,6 @@ pub struct Output {
     _stream: cpal::Stream,
     queue: Queue,
     format: DeviceFormat,
-    pub device_name: String,
 }
 
 impl Output {
@@ -105,7 +104,7 @@ impl Output {
         }
         .context("could not open the output device")?;
         stream.play().context("could not start the output device")?;
-        Ok(Self { _stream: stream, queue, format, device_name: format!("{} ({format})", device) })
+        Ok(Self { _stream: stream, queue, format })
     }
 
     /// Queues speech to be heard after anything already queued.

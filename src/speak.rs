@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use crossbeam_channel::{Sender, bounded, unbounded};
+use crossbeam_channel::{Sender, unbounded};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 
 use crate::audio::SampleRate;
@@ -201,13 +201,14 @@ pub struct SpeakSession {
     /// Stopped with Ctrl-C: only the phrase being heard is finished.
     interrupted: Arc<AtomicBool>,
     speaking: thread::JoinHandle<()>,
-    /// The output device, with its format.
+    /// The output device asked for.
     pub output: String,
 }
 
 impl SpeakSession {
-    /// Loads the voice and opens `output` before listening starts, so a
-    /// missing voice or device is reported at once. Only finished phrases are
+    /// Starts listening, and on its own thread loads the voice and opens
+    /// `output`, so it never blocks the caller. If either fails, the session
+    /// reports `Update::Failed` and stops. Only finished phrases are
     /// translated and spoken. `translate` must have exactly one target.
     pub fn start(
         store: ModelStore,
@@ -220,24 +221,39 @@ impl SpeakSession {
         out: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Self> {
         let [to] = translate.languages.to() else { bail!("speaking needs exactly one language to speak") };
-        let voice = Voice::open(&store.voice()?, to, speaker, threads)?;
+        let to = to.clone();
         translate.partials = Partials::Off;
         let out = Arc::new(out);
 
-        // The output stream lives on the thread that speaks, which opens it.
         let (say, said) = unbounded::<Say>();
-        let (opened_tx, opened) = bounded(1);
+        let muted = Arc::new(AtomicBool::new(false));
+        let (speak, quiet, heard) = (say.clone(), muted.clone(), out.clone());
+        let live = LiveSession::start(store.clone(), source, translate, tuning, move |update| {
+            if let Update::Event(Event::Translated(Translation::Final(t))) = &update
+                && let Ok(text) = &t.outcome
+                && !quiet.load(Ordering::Relaxed)
+            {
+                let _ = speak.send(Say::Text(text.clone(), Instant::now()));
+            }
+            heard(update);
+        })?;
+
+        // The voice and the output stream live on the thread that speaks,
+        // which loads and opens them; phrases wait in `said` meanwhile.
         let wanted = output.to_owned();
-        let notes = out.clone();
+        let stop_listening = live.stopper();
+        let notes = out;
         let interrupted = Arc::new(AtomicBool::new(false));
         let stopping = interrupted.clone();
         let speaking = thread::Builder::new().name("speak".into()).spawn(move || {
-            let output = match Output::open(Some(&wanted)) {
-                Ok(output) => {
-                    let _ = opened_tx.send(Ok(output.device_name.clone()));
-                    output
+            let opened = store.voice().and_then(|model| Voice::open(&model, &to, speaker, threads)).and_then(|voice| Ok((voice, Output::open(Some(&wanted))?)));
+            let (voice, output) = match opened {
+                Ok(opened) => opened,
+                Err(e) => {
+                    // Reported before listening stops, so it is what the user sees.
+                    notes(Update::Failed(format!("{e:#}")));
+                    return stop_listening();
                 }
-                Err(e) => return drop(opened_tx.send(Err(e))),
             };
             for message in said {
                 let (text, translated) = match message {
@@ -272,20 +288,7 @@ impl SpeakSession {
                 thread::sleep(Duration::from_millis(50));
             }
         })?;
-        let output = opened.recv().context("the speaking thread ended")??;
-
-        let muted = Arc::new(AtomicBool::new(false));
-        let (speak, quiet) = (say.clone(), muted.clone());
-        let live = LiveSession::start(store, source, translate, tuning, move |update| {
-            if let Update::Event(Event::Translated(Translation::Final(t))) = &update
-                && let Ok(text) = &t.outcome
-                && !quiet.load(Ordering::Relaxed)
-            {
-                let _ = speak.send(Say::Text(text.clone(), Instant::now()));
-            }
-            out(update);
-        })?;
-        Ok(Self { live, say, muted, interrupted, speaking, output })
+        Ok(Self { live, say, muted, interrupted, speaking, output: output.to_owned() })
     }
 
     /// While muted, nothing more is spoken, and what is waiting is dropped.
@@ -344,7 +347,11 @@ pub fn preview(store: &ModelStore, lang: &Lang, speaker: Speaker) -> Result<()> 
     let speech = voice.say(&Text::new(sample).expect("the samples are not empty"), 1.0)?;
     let output = Output::open(None)?;
     output.play(&speech)?;
-    while !output.backlog().is_zero() {
+    // At most the speech's length and a margin, in case the device stops
+    // taking samples (unplugged, or a stream error).
+    let length = Duration::from_secs_f64(speech.samples().len() as f64 / f64::from(speech.rate().hz()));
+    let until = Instant::now() + length + Duration::from_secs(2);
+    while !output.backlog().is_zero() && Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
     // The device's own buffer still holds the end.
