@@ -27,7 +27,7 @@ use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 use crate::audio::SampleRate;
 use crate::capture::Source;
 use crate::caption::Text;
-use crate::models::{ModelStore, NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, SupertonicModel, Terms};
+use crate::models::{ModelStore, NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, Quality, SupertonicModel, Terms};
 use crate::phonemes::Phonemizer;
 use crate::playback::Output;
 use crate::recording::Recent;
@@ -132,21 +132,28 @@ pub enum VoiceChoice {
 
 /// The Spanish voices chosen by ear: Apple's Carlos (Colombia) on macOS, and
 /// elsewhere davefx (Spain), the clearest Piper voice for any use.
-impl Default for VoiceChoice {
-    fn default() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Apple {
-                id: "com.apple.voice.enhanced.es-CO.Carlos".into(),
-                name: "Carlos (Enhanced)".into(),
-                lang: "es-CO".into(),
+impl VoiceChoice {
+    /// How natural it sounds, best first: the macOS Premium and Enhanced
+    /// voices, Piper's by quality, Supertonic, then the basic macOS voices.
+    /// Within each, the first speaker.
+    pub fn preference(&self) -> (u8, u32) {
+        match self {
+            Self::Apple { id, .. } if id.contains(".premium.") => (0, 0),
+            Self::Apple { id, .. } if id.contains(".enhanced.") => (1, 0),
+            Self::Piper { voice, speaker } => {
+                let quality = match voice.entry().info().quality {
+                    Quality::High => 2,
+                    Quality::Medium => 3,
+                    Quality::Low => 4,
+                    Quality::XLow => 5,
+                };
+                (quality, *speaker)
             }
-        } else {
-            Self::Piper { voice: PiperEntry::find("es_ES-davefx-medium").expect("davefx is listed").id(), speaker: 0 }
+            Self::Supertonic(speaker) => (6, u32::from(*speaker != Speaker::default())),
+            Self::Apple { .. } => (7, 0),
         }
     }
-}
 
-impl VoiceChoice {
     /// Whether it can speak `lang`.
     pub fn speaks(&self, lang: &Lang) -> bool {
         match self {
@@ -226,6 +233,16 @@ fn apple_voice(_: &str) -> Result<VoiceChoice, String> {
 
 /// Every voice that can speak now: Supertonic's speakers if it is installed,
 /// the installed Piper voices, and on macOS the system's voices.
+/// The most natural of `voices` that speaks `lang` and is allowed: one
+/// licensed only for non-commercial use only with the user's `permit`.
+pub fn best_voice(voices: &[VoiceChoice], lang: &Lang, permit: Option<&NonCommercialUse>) -> Option<VoiceChoice> {
+    voices
+        .iter()
+        .filter(|v| v.speaks(lang) && (permit.is_some() || v.terms() != Terms::NonCommercial))
+        .min_by_key(|v| v.preference())
+        .cloned()
+}
+
 pub fn installed_voices(store: &ModelStore) -> Vec<VoiceChoice> {
     let mut voices = Vec::new();
     #[cfg(target_os = "macos")]
@@ -658,6 +675,29 @@ mod tests {
         let davefx: VoiceChoice = "piper:es_ES-davefx-medium".parse().unwrap();
         assert!(davefx.speaks(&"es-MX".parse().unwrap()));
         assert!(!davefx.speaks(&"en".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_best_voice_is_the_most_natural_one_allowed() {
+        let apple = |id: &str, lang: &str| VoiceChoice::Apple { id: id.into(), name: id.into(), lang: lang.into() };
+        let piper = |id: &str| VoiceChoice::Piper { voice: PiperEntry::find(id).unwrap().id(), speaker: 0 };
+        let voices = [
+            apple("com.apple.voice.compact.es-MX.Paulina", "es-MX"),
+            VoiceChoice::Supertonic(Speaker::default()),
+            piper("es_ES-davefx-medium"),
+            piper("es_ES-miro-high"),
+            apple("com.apple.voice.enhanced.es-CO.Carlos", "es-CO"),
+        ];
+        let es: Lang = "es".parse().unwrap();
+        let fr: Lang = "fr".parse().unwrap();
+        let permit = NonCommercialUse::agreed_by_user();
+        // Without the permit, the best any-use voice; with it, Enhanced Carlos.
+        assert_eq!(best_voice(&voices, &es, None), Some(piper("es_ES-davefx-medium")));
+        assert_eq!(best_voice(&voices, &es, Some(&permit)), Some(apple("com.apple.voice.enhanced.es-CO.Carlos", "es-CO")));
+        // Only Supertonic speaks French here.
+        assert_eq!(best_voice(&voices, &fr, None), Some(VoiceChoice::Supertonic(Speaker::default())));
+        // None of them speaks Swahili.
+        assert_eq!(best_voice(&voices, &"sw".parse().unwrap(), Some(&permit)), None);
     }
 
     #[test]

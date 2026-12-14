@@ -149,9 +149,11 @@ enum CliCommand {
         file: Option<PathBuf>,
         /// The voice: supertonic:N (speakers 0 to 9), or a Piper voice from
         /// `livecap models list`, such as piper:es_ES-davefx-medium (add :N
-        /// for a voice with several speakers).
-        #[arg(long, default_value_t)]
-        voice: VoiceChoice,
+        /// for a voice with several speakers), or apple:NAME on macOS. Without
+        /// it, the most natural installed voice for the language that is
+        /// allowed (see `livecap voices`).
+        #[arg(long)]
+        voice: Option<VoiceChoice>,
         /// Allow voices licensed only for non-commercial use: you agree to use
         /// them only for non-commercial purposes.
         #[arg(long)]
@@ -585,6 +587,10 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
                 None => Source::new(SourceKind::Mic, mic),
             };
             let permit = non_commercial.then(models::NonCommercialUse::agreed_by_user);
+            let voice = match voice {
+                Some(voice) => voice,
+                None => choose_voice(&store, settings.languages.to().first().context("no language to speak")?, permit.as_ref())?,
+            };
             run_speak(&store, source, settings, &output, voice, permit, voice_threads, &tuning)
         }
         CliCommand::File { path, realtime, translate, tuning } => {
@@ -643,6 +649,20 @@ fn save_audio(tuning: &TuningArgs, recent: &recording::Recent) {
 }
 
 /// Listens and speaks each translated phrase into `output` until Ctrl-C is pressed.
+/// The voice to speak `lang` with when none was named.
+fn choose_voice(store: &ModelStore, lang: &Lang, permit: Option<&models::NonCommercialUse>) -> Result<VoiceChoice> {
+    let installed = speak::installed_voices(store);
+    if let Some(voice) = speak::best_voice(&installed, lang, permit) {
+        eprintln!("Speaking with {} (choose another with --voice; see `livecap voices`).", voice.describe());
+        return Ok(voice);
+    }
+    // None was allowed, so any that speaks it is non-commercial.
+    if installed.iter().any(|v| v.speaks(lang)) {
+        bail!("the installed voices for {lang} are licensed only for non-commercial use: pass --non-commercial if that is how you use them, or add another voice (`livecap models list --lang {lang}`)");
+    }
+    bail!("no installed voice speaks {lang}: add one (`livecap models list --lang {lang}`)")
+}
+
 fn run_speak(
     store: &ModelStore,
     source: Source,

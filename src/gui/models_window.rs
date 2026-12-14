@@ -63,7 +63,7 @@ pub struct Shared<'a> {
     /// The user's word that they use livecap only non-commercially.
     pub non_commercial: &'a mut bool,
     /// The voice and language "Speak for me" uses, which "Use" sets.
-    pub voice: &'a mut VoiceChoice,
+    pub voice: &'a mut Option<VoiceChoice>,
     pub speak_to: &'a mut Option<Lang>,
     /// The macOS voices.
     pub system_voices: &'a [VoiceChoice],
@@ -499,7 +499,7 @@ impl ModelsWindow {
                 }
                 Action::Preview(voice, lang) => requests.push(Request::Preview(voice, lang)),
                 Action::Use(voice, lang) => {
-                    *shared.voice = voice;
+                    *shared.voice = Some(voice);
                     *shared.speak_to = Some(lang);
                 }
             }
@@ -715,7 +715,7 @@ impl ModelsWindow {
         if preview.clicked() {
             actions.push(Action::Preview(voice.clone(), lang.clone()));
         }
-        if shared.voice == voice {
+        if shared.voice.as_ref() == Some(&voice) {
             ui.label(RichText::new("in use").weak());
         } else if ui.small_button("Use").on_hover_text("Speak for me with this voice, in this language").clicked() {
             actions.push(Action::Use(voice.clone(), lang.clone()));

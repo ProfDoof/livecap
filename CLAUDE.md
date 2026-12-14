@@ -174,10 +174,15 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   lock.
 - On macOS, the system's voices too (`apple:Carlos (Enhanced)`, listed by
   `livecap voices`), through swift/AppleSpeech.swift. AVSpeechSynthesizer
-  writes into memory while the calling worker thread runs its run loop. Carlos
-  (es-CO) is the default on macOS, davefx elsewhere. macOS's licence allows
-  its voices only "for your personal, non-commercial use", so they sit behind
-  the same `NonCommercialUse` as non-commercial Piper voices.
+  writes into memory on its own queue, and the calling worker thread waits on
+  a semaphore (its run loop has no sources, so running it only spins). macOS's
+  licence allows its voices only "for your personal, non-commercial use", so
+  they sit behind the same `NonCommercialUse` as non-commercial Piper voices.
+- **No fixed default voice.** Until the user picks one, `speak::best_voice`
+  takes the most natural installed voice for the language that is allowed
+  (`VoiceChoice::preference`: macOS Premium and Enhanced, Piper by quality,
+  Supertonic, basic macOS voices). Without the non-commercial setting that is
+  an any-use Piper voice or Supertonic.
 - **Voice licences, in the types.** `data/piper-voices.toml` lists the voices
   livecap offers. `cargo run --manifest-path tools/voice-catalog/Cargo.toml`
   rewrites it from the sherpa-onnx release (sizes, SHA-256) and each voice's

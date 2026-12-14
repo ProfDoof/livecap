@@ -116,8 +116,10 @@ struct SpeakForm {
     to: Option<Lang>,
     #[serde(deserialize_with = "lenient")]
     engine: Engine,
+    /// `None` until one is chosen, or chosen for the user: the most natural
+    /// installed voice for the language that is allowed.
     #[serde(serialize_with = "save_voice", deserialize_with = "load_voice")]
-    voice: VoiceChoice,
+    voice: Option<VoiceChoice>,
     /// The virtual microphone to speak into.
     output: Option<String>,
 }
@@ -129,21 +131,21 @@ impl Default for SpeakForm {
             from: "en".parse().ok(),
             to: "es".parse().ok(),
             engine: default_engine(),
-            voice: VoiceChoice::default(),
+            voice: None,
             output: None,
         }
     }
 }
 
-/// Saves a voice as text, such as `piper:es_ES-davefx-medium`.
-fn save_voice<S: serde::Serializer>(voice: &VoiceChoice, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_str(&voice.to_string())
+/// Saves a voice as text, such as `piper:es_ES-davefx-medium`, or "" for none.
+fn save_voice<S: serde::Serializer>(voice: &Option<VoiceChoice>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&voice.as_ref().map(VoiceChoice::to_string).unwrap_or_default())
 }
 
 /// Reads a saved voice. One saved by an older livecap (a Supertonic number),
-/// or no longer installed or offered, becomes the default voice, so the rest
-/// of the settings are kept rather than all reset.
-fn load_voice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<VoiceChoice, D::Error> {
+/// or no longer installed or offered, becomes `None`, to be chosen again, so
+/// the rest of the settings are kept rather than all reset.
+fn load_voice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<VoiceChoice>, D::Error> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]
     enum Saved {
@@ -151,16 +153,18 @@ fn load_voice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<VoiceChoice, D::
         Other(serde::de::IgnoredAny),
     }
     Ok(match <Saved as serde::Deserialize>::deserialize(d)? {
-        Saved::Text(text) => text.parse().unwrap_or_default(),
-        Saved::Other(_) => VoiceChoice::default(),
+        Saved::Text(text) => text.parse().ok(),
+        Saved::Other(_) => None,
     })
 }
 
 impl SpeakForm {
     fn target(&self) -> Result<Lang> {
         let to = self.to.clone().context("choose a language to speak in")?;
-        if !self.voice.speaks(&to) {
-            bail!("{} cannot speak {to}; choose another voice", self.voice.describe());
+        if let Some(voice) = &self.voice
+            && !voice.speaks(&to)
+        {
+            bail!("{} cannot speak {to}; choose another voice", voice.describe());
         }
         Ok(to)
     }
@@ -541,13 +545,7 @@ impl App {
                 .map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang })
                 .collect();
             // The natural voices first: Premium, then Enhanced, then the rest.
-            let rank = |v: &VoiceChoice| match v {
-                VoiceChoice::Apple { id, .. } if id.contains(".premium.") => 0,
-                VoiceChoice::Apple { id, .. } if id.contains(".enhanced.") => 1,
-                VoiceChoice::Apple { id, .. } if id.starts_with("com.apple.voice.") => 2,
-                _ => 3,
-            };
-            self.system_voices.sort_by_key(rank);
+            self.system_voices.sort_by_key(VoiceChoice::preference);
         }
         match capture::device_names(self.form.source) {
             Ok(names) => self.devices = names,
@@ -651,14 +649,22 @@ impl App {
             mic => mic.clone(),
         };
         let source = self.played().unwrap_or_else(|| Source::new(SourceKind::Mic, mic));
+        let voice = match &speak.voice {
+            Some(voice) => voice.clone(),
+            None => {
+                let to = &languages[0];
+                speak::best_voice(&self.voices_for(speak.to.as_ref()), to, self.permit().as_ref())
+                    .with_context(|| format!("no voice for {to} is installed and allowed: open Models"))?
+            }
+        };
         let session = SpeakSession::start(
             self.store.clone(),
             source,
             translate,
             Tuning::default(),
-            speak.voice.clone(),
+            voice,
             self.permit(),
-            crate::speak::VOICE_THREADS,
+            speak::VOICE_THREADS,
             &output,
             out,
         )?;
@@ -673,8 +679,8 @@ impl App {
         self.form.non_commercial.then(NonCommercialUse::agreed_by_user)
     }
 
-    /// The voices that can speak `to`: the system's (on macOS), Supertonic's
-    /// speakers if it is installed, then the installed Piper voices.
+    /// The installed voices that can speak `to`, the most natural first (see
+    /// `VoiceChoice::preference`).
     fn voices_for(&self, to: Option<&Lang>) -> Vec<VoiceChoice> {
         let Some(to) = to else { return Vec::new() };
         let installed = self.models.installed();
@@ -689,13 +695,17 @@ impl App {
             }
         }
         voices.retain(|v| v.speaks(to));
+        voices.sort_by_key(VoiceChoice::preference);
         voices
     }
 
     /// Plays the chosen voice on this computer's speakers or headphones.
     fn preview_voice(&self) {
         match self.form.speak.target() {
-            Ok(lang) => self.preview(self.form.speak.voice.clone(), lang),
+            Ok(lang) => match &self.form.speak.voice {
+                Some(voice) => self.preview(voice.clone(), lang),
+                None => drop(self.notes.0.send("Choose a voice first.".into())),
+            },
             Err(e) => drop(self.notes.0.send(format!("{e:#}"))),
         }
     }
@@ -998,7 +1008,15 @@ impl App {
         let (mut more_from, mut more_into) = (None, None);
         let voices = self.voices_for(self.form.speak.to.as_ref());
         let allowed = self.form.non_commercial;
+        let permit = self.permit();
         let speak = &mut self.form.speak;
+        // Chosen for the user, as the output is: when none is chosen yet, or
+        // the chosen one cannot speak the language or is no longer installed.
+        if speak.voice.as_ref().is_none_or(|v| !voices.contains(v))
+            && let Some(to) = &speak.to
+        {
+            speak.voice = speak::best_voice(&voices, to, permit.as_ref());
+        }
         let (mut refresh, mut preview) = (false, false);
         let busy = self.previewing.load(std::sync::atomic::Ordering::Relaxed);
         egui::Grid::new("speak").num_columns(2).show(ui, |ui| {
@@ -1030,13 +1048,13 @@ impl App {
                     Terms::NonCommercial => format!("{}  · non-commercial", v.describe()),
                     _ => v.describe(),
                 };
-                let voice = egui::ComboBox::from_id_salt("voice").selected_text(label(&speak.voice)).width(240.0).show_ui(ui, |ui| {
+                let voice = egui::ComboBox::from_id_salt("voice").selected_text(speak.voice.as_ref().map_or_else(|| "Choose…".into(), label)).width(240.0).show_ui(ui, |ui| {
                     if voices.is_empty() {
                         ui.label("No voice for this language is installed: open Models below.");
                     }
                     for v in &voices {
                         let usable = allowed || v.terms() != Terms::NonCommercial;
-                        ui.add_enabled_ui(usable, |ui| ui.selectable_value(&mut speak.voice, v.clone(), label(v)))
+                        ui.add_enabled_ui(usable, |ui| ui.selectable_value(&mut speak.voice, Some(v.clone()), label(v)))
                             .response
                             .on_disabled_hover_text("Licensed only for non-commercial use: allow non-commercial voices below");
                     }
@@ -1922,19 +1940,23 @@ mod tests {
         let form: Form = ron::from_str(old).unwrap();
         assert!(form.mode == Mode::Speak);
         assert_eq!(form.speak.output.as_deref(), Some("BlackHole 16ch"));
-        assert_eq!(form.speak.voice, VoiceChoice::default());
+        assert_eq!(form.speak.voice, None);
     }
 
     #[test]
     fn voices_are_saved_as_text_and_read_back() {
         let mut form = Form::default();
-        form.speak.voice = "piper:es_ES-davefx-medium".parse().unwrap();
+        form.speak.voice = Some("piper:es_ES-davefx-medium".parse().unwrap());
         let saved = ron::to_string(&form).unwrap();
         assert!(saved.contains(r#"voice:"piper:es_ES-davefx-medium""#), "{saved}");
         let read: Form = ron::from_str(&saved).unwrap();
         assert_eq!(read.speak.voice, form.speak.voice);
-        // A voice no longer offered falls back to the default.
+        // A voice no longer offered is chosen again.
         let gone = saved.replace("es_ES-davefx-medium", "xx_XX-nobody-low");
-        assert_eq!(ron::from_str::<Form>(&gone).unwrap().speak.voice, VoiceChoice::default());
+        assert_eq!(ron::from_str::<Form>(&gone).unwrap().speak.voice, None);
+        // So is one never chosen.
+        let none = ron::to_string(&Form::default()).unwrap();
+        assert!(none.contains(r#"voice:"""#), "{none}");
+        assert_eq!(ron::from_str::<Form>(&none).unwrap().speak.voice, None);
     }
 }

@@ -26,7 +26,7 @@ use anyhow::{Context, Result, bail};
 pub use catalog::{Catalog, Model, Offer, OpusPair};
 pub use download::{Cancelled, Progress};
 pub use licence::{Licence, Terms};
-pub use voices::{NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice};
+pub use voices::{NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, Quality};
 
 use crate::translate::Lang;
 
