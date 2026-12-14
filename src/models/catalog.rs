@@ -8,7 +8,9 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 
-use super::{GEMMA_DIR, GEMMA_FILE, OPUS_FILES, OpusSize, PARAKEET_DIR, SILERO_FILE, VOICE_DIR};
+use super::licence::{Licence, Terms, terms_of};
+use super::voices::{PiperEntry, PiperId};
+use super::{GEMMA_DIR, GEMMA_FILE, OPUS_FILES, OpusSize, PARAKEET_DIR, SILERO_FILE, SUPERTONIC_DIR};
 use crate::translate::Lang;
 
 /// The Hugging Face repo of Opus-MT models converted for CTranslate2, filled
@@ -30,6 +32,8 @@ const GEMMA_COMMIT: &str = "41d7c8aa650b26791225ad9d0597e674e680da96";
 /// Supertonic 3's files, at a fixed commit of the sherpa-onnx maintainer's
 /// copy: the same files as its GitHub release archive, which can be replaced
 /// in place.
+/// The Piper voices, as sherpa-onnx packs them (with espeak-ng-data).
+const SHERPA_VOICES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
 const SUPERTONIC_FILES: &str =
     "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4";
 
@@ -42,8 +46,10 @@ pub enum Model {
     Gemma,
     /// One Opus-MT translation model.
     OpusMt(OpusPair),
-    /// The voice that speaks translations (Supertonic 3, 31 languages).
-    Voice,
+    /// Supertonic 3, a voice for 31 languages.
+    Supertonic,
+    /// One Piper voice.
+    Piper(PiperId),
 }
 
 /// One Opus-MT model: a language pair in one size.
@@ -69,13 +75,16 @@ impl Model {
             Self::Speech => vec![SILERO_FILE.into(), PARAKEET_DIR.into()],
             Self::Gemma => vec![GEMMA_DIR.into()],
             Self::OpusMt(pair) => vec![pair.folder()],
-            Self::Voice => vec![VOICE_DIR.into()],
+            Self::Supertonic => vec![SUPERTONIC_DIR.into()],
+            Self::Piper(id) => vec![id.entry().info().folder()],
         }
     }
 }
 
-/// The names used on the command line: `speech`, `translategemma`, and an
-/// Opus-MT folder name such as `opus-mt-en-fr` or `opus-mt-tc-big-en-fr`.
+/// The names used on the command line: `speech`, `translategemma`,
+/// `supertonic`, an Opus-MT folder name such as `opus-mt-en-fr` or
+/// `opus-mt-tc-big-en-fr`, and `piper-` with a voice, such as
+/// `piper-es_ES-davefx-medium`.
 impl fmt::Display for Model {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // pad, so that widths such as {:<30} line names up.
@@ -83,7 +92,8 @@ impl fmt::Display for Model {
             Self::Speech => "speech".to_owned(),
             Self::Gemma => "translategemma".to_owned(),
             Self::OpusMt(pair) => pair.folder(),
-            Self::Voice => "voice".to_owned(),
+            Self::Supertonic => "supertonic".to_owned(),
+            Self::Piper(id) => format!("piper-{}", id.as_str()),
         };
         f.pad(&name)
     }
@@ -96,14 +106,19 @@ impl FromStr for Model {
         match s {
             "speech" => return Ok(Self::Speech),
             "translategemma" => return Ok(Self::Gemma),
-            "voice" => return Ok(Self::Voice),
+            "supertonic" => return Ok(Self::Supertonic),
             _ => {}
+        }
+        if let Some(voice) = s.strip_prefix("piper-") {
+            return PiperEntry::find(voice)
+                .map(|v| Self::Piper(v.id()))
+                .ok_or_else(|| format!("{voice:?} is not a Piper voice livecap offers; see `livecap models list`"));
         }
         // The longer prefix first: "opus-mt-" also starts "opus-mt-tc-big-".
         let sized = [OpusSize::Big, OpusSize::Base]
             .into_iter()
             .find_map(|size| Some((size, s.strip_prefix(size.prefix())?.strip_prefix('-')?)));
-        let invalid = || format!("{s:?} is not a model: use speech, translategemma, voice, or a name such as opus-mt-tc-big-en-fr");
+        let invalid = || format!("{s:?} is not a model: use speech, translategemma, supertonic, a name such as opus-mt-tc-big-en-fr, or piper- and a voice");
         let (size, pair) = sized.ok_or_else(invalid)?;
         // Opus-MT names use plain codes, without the subtags a Lang allows.
         let [from, to] = pair.split('-').collect::<Vec<_>>()[..] else { return Err(invalid()) };
@@ -113,12 +128,12 @@ impl FromStr for Model {
 
 /// A SHA-256 digest.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Sha256(pub [u8; 32]);
+pub(super) struct Sha256(pub(super) [u8; 32]);
 
 impl Sha256 {
     /// From 64 lowercase hex digits; for digests written in this file, where
     /// a typo fails the build.
-    const fn hex(s: &str) -> Self {
+    pub(super) const fn hex(s: &str) -> Self {
         match Self::parse(s) {
             Some(sha) => sha,
             None => panic!("not a SHA-256 in lowercase hex"),
@@ -160,6 +175,10 @@ pub struct Offer {
     pub model: Model,
     /// Download size.
     pub bytes: u64,
+    /// The model's own licence.
+    pub licence: Licence,
+    /// The licence of the model it was trained from, where that is stricter.
+    pub base: Option<Licence>,
     pub(super) parts: Vec<Part>,
 }
 
@@ -176,16 +195,41 @@ pub(super) struct Part {
 pub(super) enum Unpack {
     /// Saved at this path inside the model folder.
     File(PathBuf),
+    /// A .tar.bz2 archive, unpacked into the model folder.
+    TarBz2,
 }
 
 impl Offer {
-    fn new(model: Model, parts: Vec<Part>) -> Self {
-        Self { model, bytes: parts.iter().map(|p| p.bytes).sum(), parts }
+    fn new(model: Model, licence: Licence, parts: Vec<Part>) -> Self {
+        Self { model, bytes: parts.iter().map(|p| p.bytes).sum(), licence, base: None, parts }
+    }
+
+    /// What the licences allow.
+    pub fn terms(&self) -> Terms {
+        terms_of(self.licence, self.base)
+    }
+
+    fn piper(voice: PiperEntry) -> Self {
+        let info = voice.info();
+        Self {
+            model: Model::Piper(voice.id()),
+            bytes: info.bytes,
+            licence: info.licence,
+            base: info.base,
+            parts: vec![Part {
+                url: format!("{SHERPA_VOICES}/{}.tar.bz2", info.folder()),
+                bytes: info.bytes,
+                sha256: info.sha256,
+                unpack: Unpack::TarBz2,
+            }],
+        }
     }
 
     fn speech() -> Self {
+        // Parakeet is CC-BY-4.0; Silero VAD is MIT.
         Self::new(
             Model::Speech,
+            Licence::CcBy4,
             vec![
                 Part {
                     url: format!("{MIRROR_FILES}/{SILERO_FILE}"),
@@ -205,6 +249,7 @@ impl Offer {
         // Q5_K_M: close to full quality at 8.4 GB, so it fits a 12 GB GPU with room to spare.
         Self::new(
             Model::Gemma,
+            Licence::Gemma,
             vec![Part {
                 url: format!("https://huggingface.co/mradermacher/translategemma-12b-it-GGUF/resolve/{GEMMA_COMMIT}/{GEMMA_FILE}"),
                 bytes: 8_445_052_672,
@@ -226,10 +271,11 @@ fn parakeet(name: &str, bytes: u64, sha256: &str) -> Part {
 }
 
 impl Offer {
-    fn voice() -> Self {
+    fn supertonic() -> Self {
         // int8: 13-15x faster than real time on an M5 with 3 steps.
         Self::new(
-            Model::Voice,
+            Model::Supertonic,
+            Licence::OpenRailM,
             vec![
                 supertonic("duration_predictor.int8.onnx", 3_700_147, "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db"),
                 supertonic("LICENSE", 1_070, "0dfe0d0ba84416fe3879d9a34f4909d8d0137c78d1e95834177b0414ac096fa2"),
@@ -251,7 +297,7 @@ fn supertonic(name: &str, bytes: u64, sha256: &str) -> Part {
         url: format!("{SUPERTONIC_FILES}/{name}"),
         bytes,
         sha256: Sha256::hex(sha256),
-        unpack: Unpack::File(PathBuf::from(VOICE_DIR).join(name)),
+        unpack: Unpack::File(PathBuf::from(SUPERTONIC_DIR).join(name)),
     }
 }
 
@@ -316,14 +362,17 @@ impl RawOpus {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Offer::new(Model::OpusMt(pair), parts))
+        // The Helsinki-NLP models are CC-BY-4.0.
+        Some(Offer::new(Model::OpusMt(pair), Licence::CcBy4, parts))
     }
 }
 
 impl Catalog {
-    /// Only the models whose sources are fixed: speech and TranslateGemma.
+    /// Only the models whose sources are fixed: speech, TranslateGemma and the voices.
     pub(super) fn fixed() -> Self {
-        Self { offers: vec![Offer::speech(), Offer::gemma(), Offer::voice()] }
+        let mut offers = vec![Offer::speech(), Offer::gemma(), Offer::supertonic()];
+        offers.extend(PiperEntry::all().iter().map(|v| Offer::piper(*v)));
+        Self { offers }
     }
 
     /// The fixed models and the Opus-MT models in a published catalog.json.
@@ -345,7 +394,7 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// Speech first, then TranslateGemma and the voice, then Opus-MT by language pair.
+    /// Speech, TranslateGemma, the voices, then Opus-MT by language pair.
     pub fn offers(&self) -> &[Offer] {
         &self.offers
     }
@@ -410,12 +459,12 @@ mod tests {
 
     #[test]
     fn model_names_round_trip() {
-        for name in ["speech", "translategemma", "voice", "opus-mt-en-fr", "opus-mt-tc-big-fr-en"] {
+        for name in ["speech", "translategemma", "supertonic", "opus-mt-en-fr", "opus-mt-tc-big-fr-en", "piper-es_ES-davefx-medium"] {
             assert_eq!(name.parse::<Model>().unwrap().to_string(), name);
         }
         let big: Model = "opus-mt-tc-big-en-fr".parse().unwrap();
         assert!(matches!(big, Model::OpusMt(OpusPair { size: OpusSize::Big, .. })));
-        for bad in ["opus-mt-en", "opus-mt-tc-big-", "whisper", "opus-mt-en-fr-de", "opus-mt-en-f r"] {
+        for bad in ["opus-mt-en", "opus-mt-tc-big-", "whisper", "opus-mt-en-fr-de", "opus-mt-en-f r", "piper-nobody", "voice"] {
             assert!(bad.parse::<Model>().is_err(), "{bad}");
         }
     }
@@ -450,9 +499,10 @@ mod tests {
             good[1..].join(","),
         );
         let catalog = Catalog::with_opus_mt(&json).unwrap();
-        let names: Vec<_> = catalog.offers().iter().map(|o| o.model.to_string()).collect();
-        assert_eq!(names, ["speech", "translategemma", "voice", "opus-mt-tc-big-en-fr"]);
-        let fr = &catalog.offers()[3];
+        let names: Vec<_> =
+            catalog.offers().iter().map(|o| o.model.to_string()).filter(|n| !n.starts_with("piper-")).collect();
+        assert_eq!(names, ["speech", "translategemma", "supertonic", "opus-mt-tc-big-en-fr"]);
+        let fr = catalog.offers().last().unwrap();
         assert_eq!(fr.bytes, 50);
         assert!(fr.parts[0].url.ends_with("/opus-mt-tc-big-en-fr/model.bin"));
     }

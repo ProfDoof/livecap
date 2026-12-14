@@ -6,6 +6,8 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 anyhow = "1.0.105"
+# Piper voices come as .tar.bz2 archives.
+bzip2 = "0.6.1"
 clap = { version = "4.6.10", features = ["derive"] }
 cpal = "0.18"
 crossbeam-channel = "0.5.17"
@@ -14,6 +16,8 @@ crossbeam-channel = "0.5.17"
 ct2rs = { version = "0.12.0", default-features = false, features = ["sentencepiece"] }
 ctrlc = "3.5.4"
 directories = "6.0.0"
+# espeak-ng (GPL-3.0-or-later), built from source: pronunciation for Piper voices.
+espeak-rs-sys = "0.2.0"
 # persistence: remembers settings and the window's place between launches.
 eframe = { version = "0.38.0", features = ["persistence"] }
 # llama.cpp, for TranslateGemma. Each platform adds its GPU backend below.
@@ -27,8 +31,14 @@ sha2 = "0.11.3"
 # Shared, not static: ONNX Runtime inside it bundles a newer protobuf than
 # SentencePiece (used by ct2rs). Statically linked, the two copies clash.
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
+tar = "0.4.46"
 time = { version = "0.3.55", features = ["formatting", "local-offset", "macros"] }
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls"] }
+
+[build-dependencies]
+# For data/piper-voices.toml, which build.rs turns into code.
+serde = { version = "1.0.230", features = ["derive"] }
+toml = "0.9"
 
 [target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
 # Apple's Accelerate for float maths, Ruy for int8 on ARM. Nothing to install.

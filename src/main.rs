@@ -5,6 +5,7 @@ mod folders;
 mod gui;
 mod models;
 mod narrow_path;
+mod phonemes;
 mod playback;
 mod recording;
 mod session;
@@ -20,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use crossbeam_channel::unbounded;
 
@@ -29,7 +30,7 @@ use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
 use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
-use speak::{SpeakSession, Speaker};
+use speak::{SpeakSession, VoiceChoice};
 use translate::{Engine, Lang, Languages, Partials, Translation};
 
 #[derive(Parser)]
@@ -61,13 +62,14 @@ struct GuiArgs {
 enum ModelsCommand {
     /// List the installed models and those that can be downloaded.
     List {
-        /// Only models that translate from or into this language.
+        /// Only models that translate from or into this language, and its voices.
         #[arg(long)]
         lang: Option<Lang>,
     },
     /// Download models. Captions need `speech`; the translators are
     /// `translategemma` and Opus-MT models such as `opus-mt-tc-big-en-fr`
-    /// (better) or `opus-mt-en-fr` (faster).
+    /// (better) or `opus-mt-en-fr` (faster); voices are `supertonic` and
+    /// Piper voices such as `piper-es_ES-davefx-medium`.
     Add {
         #[arg(required_unless_present = "pack")]
         models: Vec<Model>,
@@ -76,6 +78,10 @@ enum ModelsCommand {
         /// from the start.
         #[arg(long, value_delimiter = ',')]
         pack: Vec<Lang>,
+        /// Allow models licensed only for non-commercial use: you agree to
+        /// use them only for non-commercial purposes.
+        #[arg(long)]
+        non_commercial: bool,
     },
     /// Delete downloaded models.
     Remove {
@@ -135,9 +141,15 @@ enum CliCommand {
         /// Speak a WAV file instead of the microphone, at normal speed: for trying it out.
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Which of the voice's speakers, 0 to 9.
+        /// The voice: supertonic:N (speakers 0 to 9), or a Piper voice from
+        /// `livecap models list`, such as piper:es_ES-davefx-medium (add :N
+        /// for a voice with several speakers).
         #[arg(long, default_value_t)]
-        voice: Speaker,
+        voice: VoiceChoice,
+        /// Allow voices licensed only for non-commercial use: you agree to use
+        /// them only for non-commercial purposes.
+        #[arg(long)]
+        non_commercial: bool,
         /// CPU threads for the voice.
         #[arg(long, default_value = "4")]
         voice_threads: NonZeroU16,
@@ -325,6 +337,14 @@ fn run_cli(models_dir: Option<PathBuf>, command: CliCommand) -> std::process::Ex
     std::process::ExitCode::from(report(app(models_dir, command)) as u8)
 }
 
+/// A model's licence, and what it allows: "CC-BY-SA-4.0, from Blizzard-2013: non-commercial only".
+fn licence_note(offer: &models::Offer) -> String {
+    match offer.base {
+        Some(base) if base != offer.licence => format!("{}, from {base}: {}", offer.licence, offer.terms()),
+        _ => format!("{}: {}", offer.licence, offer.terms()),
+    }
+}
+
 fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
     let mb = |bytes: u64| format!("{} MB", bytes.div_ceil(1_000_000));
     match command {
@@ -333,21 +353,24 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
                 eprintln!("Could not get the latest list of models ({e:#}); showing the saved one.");
                 store.catalog()
             });
+            let primary = |code: &str| code.split('-').next().unwrap_or_default().to_owned();
             let shown = |model: &Model| match (model, &lang) {
                 (Model::OpusMt(p), Some(l)) => &p.from == l || &p.to == l,
+                (Model::Piper(id), Some(l)) => primary(id.entry().info().lang) == primary(l.as_str()),
                 _ => true,
             };
+            let terms = |model: &Model| catalog.find(model).map_or(String::new(), |o| licence_note(o));
             println!("Installed, in {}:", store.root().display());
             for model in store.installed_models().iter().filter(|m| shown(m)) {
-                println!("  {model}");
+                println!("  {model:<36} {:>9}  {}", "", terms(model));
             }
             println!("Available:");
             for offer in catalog.offers().iter().filter(|o| shown(&o.model) && !store.is_installed(&o.model)) {
-                println!("  {:<28} {:>9}", offer.model, mb(offer.bytes));
+                println!("  {:<36} {:>9}  {}", offer.model, mb(offer.bytes), licence_note(offer));
             }
             Ok(())
         }
-        ModelsCommand::Add { mut models, pack } => {
+        ModelsCommand::Add { mut models, pack, non_commercial } => {
             let needs_list = !pack.is_empty() || models.iter().any(|m| matches!(m, Model::OpusMt(_)));
             let catalog = if needs_list { store.refresh_catalog()? } else { store.catalog() };
             let offered = catalog.pack_languages();
@@ -373,6 +396,12 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
                 let offer = catalog
                     .find(model)
                     .ok_or_else(|| anyhow!("{model} cannot be downloaded; see `livecap models list`"))?;
+                if offer.terms() == models::Terms::NonCommercial && !non_commercial {
+                    bail!(
+                        "{model} is licensed only for non-commercial use ({}); add --non-commercial if that is how you will use it",
+                        licence_note(offer)
+                    );
+                }
                 // Redrawn when the percentage changes, and each second for the speed.
                 let mut last: Option<(u64, std::time::Instant)> = None;
                 let installed = store.install(offer, &cancel, &mut |p| {
@@ -526,7 +555,7 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
         CliCommand::Run { source, device, translate, tuning } => {
             run_session(&store, Source::new(source, device), &translate, &tuning)
         }
-        CliCommand::Speak { to, from, engine, output, mic, file, voice, voice_threads, tuning } => {
+        CliCommand::Speak { to, from, engine, output, mic, file, voice, non_commercial, voice_threads, tuning } => {
             let from = from.unwrap_or_else(|| "en".parse().expect("a valid language code"));
             let settings = TranslateSettings {
                 languages: Languages::new(from, [to])?,
@@ -538,7 +567,8 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
                 Some(path) => Source::File { path, pace: Pace::Live },
                 None => Source::new(SourceKind::Mic, mic),
             };
-            run_speak(&store, source, settings, &output, voice, voice_threads, &tuning)
+            let permit = non_commercial.then(models::NonCommercialUse::agreed_by_user);
+            run_speak(&store, source, settings, &output, voice, permit, voice_threads, &tuning)
         }
         CliCommand::File { path, realtime, translate, tuning } => {
             let pace = if realtime { Pace::Live } else { Pace::Fast };
@@ -601,14 +631,15 @@ fn run_speak(
     source: Source,
     settings: TranslateSettings,
     output: &str,
-    speaker: Speaker,
+    voice: VoiceChoice,
+    permit: Option<models::NonCommercialUse>,
     voice_threads: NonZeroU16,
     tuning: &TuningArgs,
 ) -> Result<()> {
     let to = settings.languages.to().first().cloned().context("no language to speak")?;
     eprintln!("Loading models…");
     let (tx, updates) = unbounded();
-    let session = SpeakSession::start(store.clone(), source, settings, tuning.tuning(), speaker, voice_threads, output, move |u| {
+    let session = SpeakSession::start(store.clone(), source, settings, tuning.tuning(), voice, permit, voice_threads, output, move |u| {
         let _ = tx.send(u);
     })?;
     if !speak::is_virtual_mic(&session.output) {

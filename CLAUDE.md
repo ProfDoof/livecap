@@ -25,6 +25,7 @@ Everything runs offline once models are downloaded.
   | Branch | Contents |
   |---|---|
   | `feature/speak-gui` | Speak for me in the window |
+  | `feature/voice-catalog` | Piper and macOS voices typed by their licences, Models window |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -146,12 +147,28 @@ output is only ever a virtual microphone (BlackHole on macOS, VB-CABLE on
 Windows) that a meeting app uses as its microphone; for someone in the room,
 captions serve better. `--file x.wav` speaks a recording instead, for trying it.
 
-- The voice is Supertonic 3 (int8, `livecap models add voice`, 146 MB, MIT
-  code, OpenRAIL-M model), speaker 8 by default (male, chosen by ear), at 3
-  diffusion steps: 0.3 s a sentence and 13-15x real time on an M5, as clear as
-  5 steps when checked by speech recognition; 2 steps garbles it.
-- Kokoro and Piper cannot speak Spanish here: sherpa-onnx 2.0 dropped
-  espeak-ng, so they would need our own text-to-phoneme step.
+- Voices (`--voice`): Supertonic 3 (`supertonic:N`, int8, 146 MB, OpenRAIL-M,
+  31 languages, speakers 0-9, 3 diffusion steps: as clear as 5, while 2
+  garbles it) and Piper voices (`piper:es_ES-davefx-medium`), one language
+  each. Piper voices take IPA from espeak-ng, built from source by the
+  `espeak-rs-sys` crate (bindgen, so Windows needs LLVM: `winget install
+  LLVM.LLVM`). The IPA is made clause by clause, keeping the punctuation the
+  voices were trained with. Each voice download carries its own
+  espeak-ng-data; espeak-ng keeps global state, so `phonemes.rs` holds one
+  lock.
+- **Voice licences, in the types.** `data/piper-voices.toml` lists the voices
+  livecap offers. `cargo run --manifest-path tools/voice-catalog/Cargo.toml`
+  rewrites it from the sherpa-onnx release (sizes, SHA-256) and each voice's
+  Piper model card. A voice trained from another takes the stricter licence of
+  the two: anything from the Lessac (Blizzard 2013) or Ryan (CC BY-NC-SA)
+  voices is non-commercial. Voices whose licence or origin the tool cannot
+  read are left out, listed at the end of the file; voices outside Piper's
+  list go through `tools/voice-catalog/reviewed.toml` by hand. build.rs turns
+  the list into a `static PiperVoice<AnyUse | WithRules | NonCommercial>` per
+  voice, and a non-commercial voice opens only with a `NonCommercialUse`,
+  made where the user says so (`--non-commercial`, or the window's "Allow
+  non-commercial voices"). `src/models/licence.rs` is shared by the app,
+  build.rs and the tool.
 - Measured end to end into BlackHole with Apple Translation: each phrase is
   heard about 1-1.4 s after it ends. A phrase that would be heard more than
   3 s after it was translated is spoken faster (up to 1.25x at 10 s); past

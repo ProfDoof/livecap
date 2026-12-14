@@ -19,7 +19,8 @@ use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
 use crate::recording::{self, Recent};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
-use crate::speak::{self, SpeakSession, Speaker, Voice};
+use crate::models::{NonCommercialUse, Terms};
+use crate::speak::{self, SpeakSession, Speaker, VoiceChoice};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
@@ -112,8 +113,7 @@ struct SpeakForm {
     to: Option<Lang>,
     #[serde(deserialize_with = "lenient")]
     engine: Engine,
-    #[serde(deserialize_with = "lenient")]
-    voice: Speaker,
+    voice: VoiceChoice,
     /// The virtual microphone to speak into.
     output: Option<String>,
 }
@@ -125,7 +125,7 @@ impl Default for SpeakForm {
             from: "en".parse().ok(),
             to: "es".parse().ok(),
             engine: default_engine(),
-            voice: Speaker::default(),
+            voice: VoiceChoice::default(),
             output: None,
         }
     }
@@ -134,8 +134,8 @@ impl Default for SpeakForm {
 impl SpeakForm {
     fn target(&self) -> Result<Lang> {
         let to = self.to.clone().context("choose a language to speak in")?;
-        if !Voice::speaks(&to) {
-            bail!("the voice cannot speak {to}");
+        if !self.voice.speaks(&to) {
+            bail!("{} cannot speak {to}; choose another voice", self.voice.describe());
         }
         Ok(to)
     }
@@ -162,6 +162,9 @@ struct Form {
     #[serde(deserialize_with = "lenient")]
     mode: Mode,
     speak: SpeakForm,
+    /// The user says they use livecap only for non-commercial purposes, which
+    /// non-commercial voices need.
+    non_commercial: bool,
     /// A file to play instead of live audio, from the command line. Never saved.
     #[serde(skip)]
     play: Option<PathBuf>,
@@ -194,6 +197,7 @@ impl Default for Form {
         Self {
             mode: Mode::Captions,
             speak: SpeakForm::default(),
+            non_commercial: false,
             play: None,
             source: SourceKind::default(),
             device: None,
@@ -585,9 +589,6 @@ impl App {
     }
 
     fn start_speaking(&self, out: impl Fn(Update) + Send + Sync + 'static) -> Result<(Running, Vec<Lang>)> {
-        if self.store.voice().is_err() {
-            bail!("download the voice under Models first");
-        }
         let speak = &self.form.speak;
         let (translate, output) = speak.validate()?;
         if self.played().is_none() && !self.outputs.contains(&output) {
@@ -602,11 +603,45 @@ impl App {
             mic => mic.clone(),
         };
         let source = self.played().unwrap_or_else(|| Source::new(SourceKind::Mic, mic));
-        let session = SpeakSession::start(self.store.clone(), source, translate, Tuning::default(), speak.voice, crate::speak::VOICE_THREADS, &output, out)?;
+        let session = SpeakSession::start(
+            self.store.clone(),
+            source,
+            translate,
+            Tuning::default(),
+            speak.voice,
+            self.permit(),
+            crate::speak::VOICE_THREADS,
+            &output,
+            out,
+        )?;
         if !speak::is_virtual_mic(&session.output) {
             self.notes.0.send(format!("{} does not look like a virtual microphone, so a meeting app cannot hear it.", session.output)).ok();
         }
         Ok((Running::Speaking(session), languages))
+    }
+
+    /// The user's word that they use livecap only non-commercially, if they gave it.
+    fn permit(&self) -> Option<NonCommercialUse> {
+        self.form.non_commercial.then(NonCommercialUse::agreed_by_user)
+    }
+
+    /// The voices that can speak `to`: Supertonic's speakers if it is
+    /// installed, then the installed Piper voices for that language.
+    fn voices_for(&self, to: Option<&Lang>) -> Vec<VoiceChoice> {
+        let Some(to) = to else { return Vec::new() };
+        let installed = self.models.installed();
+        let mut voices: Vec<VoiceChoice> = Vec::new();
+        if installed.contains(&Model::Supertonic) {
+            voices.extend(Speaker::all().map(VoiceChoice::Supertonic));
+        }
+        for model in installed {
+            if let Model::Piper(id) = model {
+                let speakers = id.entry().info().speakers;
+                voices.extend((0..speakers).map(|speaker| VoiceChoice::Piper { voice: *id, speaker }));
+            }
+        }
+        voices.retain(|v| v.speaks(to));
+        voices
     }
 
     /// Plays the chosen voice on this computer's speakers or headphones.
@@ -618,9 +653,10 @@ impl App {
             Err(e) => return drop(self.notes.0.send(format!("{e:#}"))),
         };
         let (store, voice, notes, previewing) = (self.store.clone(), speak.voice, self.notes.0.clone(), self.previewing.clone());
+        let permit = self.permit();
         previewing.store(true, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
-            if let Err(e) = speak::preview(&store, &lang, voice) {
+            if let Err(e) = speak::preview(&store, &lang, voice, permit) {
                 let _ = notes.send(format!("Could not preview the voice: {e:#}"));
             }
             previewing.store(false, Ordering::Relaxed);
@@ -904,11 +940,13 @@ impl App {
         }
         let heard = self.heard_options();
         let mut into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
-        into.retain(Voice::speaks);
+        into.retain(speak::some_voice_speaks);
         let connected = |name: &String, devices: &[String]| {
             if devices.contains(name) { name.clone() } else { format!("{name} (not connected)") }
         };
         let (mut more_from, mut more_into) = (None, None);
+        let voices = self.voices_for(self.form.speak.to.as_ref());
+        let allowed = self.form.non_commercial;
         let speak = &mut self.form.speak;
         let (mut refresh, mut preview) = (false, false);
         let busy = self.previewing.load(std::sync::atomic::Ordering::Relaxed);
@@ -937,9 +975,19 @@ impl App {
             ui.end_row();
             let voice_label = ui.label("Voice");
             ui.horizontal(|ui| {
-                let voice = egui::ComboBox::from_id_salt("voice").selected_text(format!("Voice {}", speak.voice)).show_ui(ui, |ui| {
-                    for v in Speaker::all() {
-                        ui.selectable_value(&mut speak.voice, v, format!("Voice {v}"));
+                let label = |v: &VoiceChoice| match v.terms() {
+                    Terms::NonCommercial => format!("{}  · non-commercial", v.describe()),
+                    _ => v.describe(),
+                };
+                let voice = egui::ComboBox::from_id_salt("voice").selected_text(label(&speak.voice)).width(240.0).show_ui(ui, |ui| {
+                    if voices.is_empty() {
+                        ui.label("No voice for this language is installed; see Models below.");
+                    }
+                    for v in &voices {
+                        let usable = allowed || v.terms() != Terms::NonCommercial;
+                        ui.add_enabled_ui(usable, |ui| ui.selectable_value(&mut speak.voice, *v, label(v)))
+                            .response
+                            .on_disabled_hover_text("Licensed only for non-commercial use: allow non-commercial voices below");
                     }
                 });
                 voice.response.labelled_by(voice_label.id);
@@ -948,6 +996,10 @@ impl App {
                     .on_hover_text("Hear this voice on your own speakers or headphones")
                     .clicked();
             });
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut self.form.non_commercial, "Allow non-commercial voices")
+                .on_hover_text("Some voices are licensed only for non-commercial use. Tick this only if that is how you use livecap.");
             ui.end_row();
             let label = ui.label("Speak into");
             let shown = speak.output.as_ref().map_or_else(|| "Choose…".into(), |o| connected(o, &self.outputs));

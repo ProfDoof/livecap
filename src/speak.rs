@@ -3,6 +3,10 @@
 //! A [`Voice`] is opened for one language, and only if it speaks that
 //! language, so a session can never reach a phrase it cannot say. It speaks
 //! [`Text`], which is never empty.
+//!
+//! The voices are Supertonic 3 (31 languages, ten speakers) and Piper voices
+//! (one language each), which take espeak-ng's pronunciation. A Piper voice
+//! licensed only for non-commercial use opens only with a [`NonCommercialUse`].
 
 use std::fmt;
 use std::str::FromStr;
@@ -19,7 +23,8 @@ use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 use crate::audio::SampleRate;
 use crate::capture::Source;
 use crate::caption::Text;
-use crate::models::{ModelStore, VoiceModel};
+use crate::models::{ModelStore, NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, SupertonicModel, Terms};
+use crate::phonemes::Phonemizer;
 use crate::playback::Output;
 use crate::recording::Recent;
 use crate::session::{Event, LiveSession, TranslateSettings, Update};
@@ -110,23 +115,147 @@ impl Speech {
     }
 }
 
+/// Which voice speaks, as chosen and saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum VoiceChoice {
+    Supertonic(Speaker),
+    /// A Piper voice, and which of its speakers (most have one, numbered 0).
+    Piper { voice: PiperId, speaker: u32 },
+}
+
+impl Default for VoiceChoice {
+    fn default() -> Self {
+        Self::Supertonic(Speaker::default())
+    }
+}
+
+impl VoiceChoice {
+    /// Whether it can speak `lang`.
+    pub fn speaks(&self, lang: &Lang) -> bool {
+        match self {
+            Self::Supertonic(_) => LANGUAGES.contains(&primary(lang)),
+            Self::Piper { voice, .. } => same_language(voice.entry().info().lang, lang),
+        }
+    }
+
+    /// What its licence allows.
+    pub fn terms(&self) -> Terms {
+        match self {
+            Self::Supertonic(_) => Terms::WithRules,
+            Self::Piper { voice, .. } => voice.entry().terms(),
+        }
+    }
+
+    /// For people: "Supertonic voice 8", "davefx (Spain, medium)".
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Supertonic(s) => format!("Supertonic voice {s}"),
+            Self::Piper { voice, speaker } => {
+                let v = voice.entry().info();
+                let who = if v.speakers > 1 { format!(" speaker {speaker}") } else { String::new() };
+                format!("{}{who} ({}, {})", v.name, v.region, v.quality.name())
+            }
+        }
+    }
+}
+
+/// `supertonic:8`, `piper:es_ES-davefx-medium`, or `piper:es_ES-sharvard-medium:1`
+/// for a voice with several speakers.
+impl FromStr for VoiceChoice {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if let Some(n) = s.strip_prefix("supertonic:") {
+            return n.parse().map(Self::Supertonic);
+        }
+        let Some(rest) = s.strip_prefix("piper:") else {
+            return Err(format!("{s:?} is not a voice: use supertonic:N or piper:VOICE (see `livecap models list`)"));
+        };
+        let (id, speaker) = match rest.rsplit_once(':') {
+            Some((id, n)) => (id, n.parse::<u32>().map_err(|_| format!("{n:?} is not a speaker number"))?),
+            None => (rest, 0),
+        };
+        let entry = PiperEntry::find(id).ok_or_else(|| format!("{id:?} is not a Piper voice livecap offers"))?;
+        let speakers = entry.info().speakers;
+        if speaker >= speakers {
+            return Err(format!("{id} has {speakers} speaker(s), numbered from 0"));
+        }
+        Ok(Self::Piper { voice: entry.id(), speaker })
+    }
+}
+
+impl fmt::Display for VoiceChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Supertonic(s) => write!(f, "supertonic:{s}"),
+            Self::Piper { voice, speaker: 0 } => write!(f, "piper:{}", voice.as_str()),
+            Self::Piper { voice, speaker } => write!(f, "piper:{}:{speaker}", voice.as_str()),
+        }
+    }
+}
+
+/// Piper's settings for a voice, from its .onnx.json.
+#[derive(serde::Deserialize)]
+struct PiperConfig {
+    espeak: PiperEspeak,
+    inference: Option<PiperInference>,
+}
+
+#[derive(serde::Deserialize)]
+struct PiperEspeak {
+    voice: String,
+}
+
+#[derive(serde::Deserialize)]
+struct PiperInference {
+    noise_scale: f32,
+    length_scale: f32,
+    noise_w: f32,
+}
+
 /// A speaker of one language.
 pub struct Voice {
     tts: OfflineTts,
-    speaker: Speaker,
-    lang: Lang,
+    engine: Engine,
+}
+
+enum Engine {
+    Supertonic { speaker: Speaker, lang: Lang },
+    Piper { phonemizer: Phonemizer, speaker: u32 },
 }
 
 impl Voice {
-    pub fn speaks(lang: &Lang) -> bool {
-        LANGUAGES.contains(&primary(lang))
+    /// Loads `choice` to speak `lang`, which it must know. A non-commercial
+    /// voice needs `permit`.
+    pub fn open(
+        store: &ModelStore,
+        choice: VoiceChoice,
+        lang: &Lang,
+        permit: Option<NonCommercialUse>,
+        threads: NonZeroU16,
+    ) -> Result<Self> {
+        if !choice.speaks(lang) {
+            bail!("{} cannot speak {lang}", choice.describe());
+        }
+        match choice {
+            VoiceChoice::Supertonic(speaker) => Self::supertonic(&store.supertonic()?, lang, speaker, threads),
+            VoiceChoice::Piper { voice, speaker } => match voice.entry() {
+                PiperEntry::AnyUse(v) => Self::piper(store, v, &(), speaker, threads),
+                PiperEntry::WithRules(v) => Self::piper(store, v, &(), speaker, threads),
+                PiperEntry::NonCommercial(v) => {
+                    let permit = permit.ok_or_else(|| {
+                        anyhow!(
+                            "the voice {} is licensed only for non-commercial use; if that is how you use livecap, allow non-commercial voices in Settings, or add --non-commercial",
+                            v.info.id
+                        )
+                    })?;
+                    Self::piper(store, v, &permit, speaker, threads)
+                }
+            },
+        }
     }
 
-    /// Loads the voice to speak `lang`, which it must know.
-    pub fn open(model: &VoiceModel, lang: &Lang, speaker: Speaker, threads: std::num::NonZeroU16) -> Result<Self> {
-        if !Self::speaks(lang) {
-            bail!("the voice cannot speak {lang}; it speaks {}", LANGUAGES.join(", "));
-        }
+    fn supertonic(model: &SupertonicModel, lang: &Lang, speaker: Speaker, threads: NonZeroU16) -> Result<Self> {
         let path = |p: std::path::PathBuf| Some(p.to_string_lossy().into_owned());
         let mut config = OfflineTtsConfig::default();
         let m = &mut config.model.supertonic;
@@ -137,22 +266,61 @@ impl Voice {
         m.tts_json = path(model.tts_json());
         m.unicode_indexer = path(model.unicode_indexer());
         m.voice_style = path(model.voice_styles());
-        config.model.num_threads = i32::from(threads.get());
-        config.model.provider = Some("cpu".into());
-        // A translation is spoken as soon as it arrives, so it is one unit.
-        config.max_num_sentences = 1;
-        let tts = OfflineTts::create(&config).context("could not load the voice")?;
-        Ok(Self { tts, speaker, lang: lang.clone() })
+        let tts = create(config, threads).context("could not load the Supertonic voice")?;
+        Ok(Self { tts, engine: Engine::Supertonic { speaker, lang: lang.clone() } })
+    }
+
+    /// A Piper voice under the terms `P`, which only opens with what those
+    /// terms ask: nothing, or a [`NonCommercialUse`].
+    fn piper<P: Permission>(
+        store: &ModelStore,
+        voice: &'static PiperVoice<P>,
+        _permit: &P::Permit,
+        speaker: u32,
+        threads: NonZeroU16,
+    ) -> Result<Self> {
+        let model = store.piper(voice)?;
+        if speaker >= voice.info.speakers {
+            bail!("the voice {} has {} speaker(s), numbered from 0", voice.info.id, voice.info.speakers);
+        }
+        let json = std::fs::read_to_string(model.onnx_json())?;
+        let settings: PiperConfig = serde_json::from_str(&json).with_context(|| format!("could not read {}", model.onnx_json().display()))?;
+        let path = |p: std::path::PathBuf| Some(p.to_string_lossy().into_owned());
+        let mut config = OfflineTtsConfig::default();
+        let vits = &mut config.model.vits;
+        vits.model = path(model.onnx());
+        vits.tokens = path(model.tokens());
+        let inference = settings.inference.unwrap_or(PiperInference { noise_scale: 0.667, length_scale: 1.0, noise_w: 0.8 });
+        vits.noise_scale = inference.noise_scale;
+        vits.noise_scale_w = inference.noise_w;
+        vits.length_scale = inference.length_scale;
+        let tts = create(config, threads).with_context(|| format!("could not load the voice {}", voice.info.id))?;
+        // The voice folder holds the espeak-ng-data its pronunciation came from.
+        let data = model.espeak_data();
+        let folder = data.parent().context("the voice has no folder")?;
+        let phonemizer = Phonemizer::new(folder, &settings.espeak.voice)?;
+        Ok(Self { tts, engine: Engine::Piper { phonemizer, speaker } })
     }
 
     /// Says `text` at `speed` (1 is normal; see [`catch_up_speed`]).
     pub fn say(&self, text: &Text, speed: f32) -> Result<Speech> {
-        let config = GenerationConfig {
-            sid: i32::from(self.speaker.0),
-            speed,
-            num_steps: STEPS,
-            extra: Some([("lang".to_owned(), serde_json::json!(primary(&self.lang)))].into()),
-            ..Default::default()
+        let config = match &self.engine {
+            Engine::Supertonic { speaker, lang } => GenerationConfig {
+                sid: i32::from(speaker.0),
+                speed,
+                num_steps: STEPS,
+                extra: Some([("lang".to_owned(), serde_json::json!(primary(lang)))].into()),
+                ..Default::default()
+            },
+            Engine::Piper { phonemizer, speaker } => {
+                let ipa = phonemizer.ipa(text.as_str())?;
+                GenerationConfig {
+                    sid: i32::try_from(*speaker)?,
+                    speed,
+                    phoneme_codepoints: Some(vec![ipa.chars().map(|c| c as i32).collect()]),
+                    ..Default::default()
+                }
+            }
         };
         let audio = self
             .tts
@@ -182,6 +350,25 @@ pub fn catch_up_speed(late: Duration, skip_after: Duration) -> f32 {
 
 /// CPU threads for the voice, unless told otherwise.
 pub const VOICE_THREADS: NonZeroU16 = NonZeroU16::new(4).unwrap();
+
+/// Creates the synthesizer, on the CPU, one phrase at a time.
+fn create(mut config: OfflineTtsConfig, threads: NonZeroU16) -> Option<OfflineTts> {
+    config.model.num_threads = i32::from(threads.get());
+    config.model.provider = Some("cpu".into());
+    // A translation is spoken as soon as it arrives, so it is one unit.
+    config.max_num_sentences = 1;
+    OfflineTts::create(&config)
+}
+
+/// Whether any voice livecap offers, installed or not, speaks `lang`.
+pub fn some_voice_speaks(lang: &Lang) -> bool {
+    LANGUAGES.contains(&primary(lang)) || PiperEntry::all().iter().any(|v| same_language(v.info().lang, lang))
+}
+
+/// Whether a voice for `voice_lang` (such as es-ES) speaks `lang` (such as es or es-MX).
+fn same_language(voice_lang: &str, lang: &Lang) -> bool {
+    voice_lang.split('-').next() == Some(primary(lang))
+}
 
 /// What the speaking thread is told.
 enum Say {
@@ -215,7 +402,8 @@ impl SpeakSession {
         source: Source,
         mut translate: TranslateSettings,
         tuning: Tuning,
-        speaker: Speaker,
+        voice: VoiceChoice,
+        permit: Option<NonCommercialUse>,
         threads: NonZeroU16,
         output: &str,
         out: impl Fn(Update) + Send + Sync + 'static,
@@ -247,7 +435,7 @@ impl SpeakSession {
         let stopping = interrupted.clone();
         let hushed = muted.clone();
         let speaking = thread::Builder::new().name("speak".into()).spawn(move || {
-            let opened = store.voice().and_then(|model| Voice::open(&model, &to, speaker, threads)).and_then(|voice| Ok((voice, Output::open(Some(&wanted))?)));
+            let opened = Voice::open(&store, voice, &to, permit, threads).and_then(|voice| Ok((voice, Output::open(Some(&wanted))?)));
             let (voice, output) = match opened {
                 Ok(opened) => opened,
                 Err(e) => {
@@ -340,8 +528,8 @@ impl SpeakSession {
 
 /// Says a short sentence in `lang` on the default output device, so the
 /// user can hear a voice before choosing it. Blocks until it has been heard.
-pub fn preview(store: &ModelStore, lang: &Lang, speaker: Speaker) -> Result<()> {
-    let voice = Voice::open(&store.voice()?, lang, speaker, VOICE_THREADS)?;
+pub fn preview(store: &ModelStore, lang: &Lang, choice: VoiceChoice, permit: Option<NonCommercialUse>) -> Result<()> {
+    let voice = Voice::open(store, choice, lang, permit, VOICE_THREADS)?;
     let sample = match primary(lang) {
         "es" => "Hola a todos, así sonará mi voz en la reunión.",
         "fr" => "Bonjour à tous, voici à quoi ressemblera ma voix pendant la réunion.",
@@ -382,8 +570,22 @@ mod tests {
 
     #[test]
     fn speaks_by_primary_language() {
+        let supertonic = VoiceChoice::default();
         for (code, speaks) in [("es", true), ("es-MX", true), ("pt-BR", true), ("ga", false), ("zh", false)] {
-            assert_eq!(Voice::speaks(&code.parse().unwrap()), speaks, "{code}");
+            assert_eq!(supertonic.speaks(&code.parse().unwrap()), speaks, "{code}");
+        }
+        let davefx: VoiceChoice = "piper:es_ES-davefx-medium".parse().unwrap();
+        assert!(davefx.speaks(&"es-MX".parse().unwrap()));
+        assert!(!davefx.speaks(&"en".parse().unwrap()));
+    }
+
+    #[test]
+    fn voice_choices_round_trip() {
+        for s in ["supertonic:8", "piper:es_ES-davefx-medium", "piper:es_ES-sharvard-medium:1"] {
+            assert_eq!(s.parse::<VoiceChoice>().unwrap().to_string(), s);
+        }
+        for bad in ["8", "supertonic:10", "piper:nobody", "piper:es_ES-davefx-medium:1", "piper:es_ES-sharvard-medium:2"] {
+            assert!(bad.parse::<VoiceChoice>().is_err(), "{bad}");
         }
     }
 

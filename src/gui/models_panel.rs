@@ -140,7 +140,7 @@ impl ModelsPanel {
     }
 
     pub fn has_voice(&self) -> bool {
-        self.installed.contains(&Model::Voice)
+        self.installed.iter().any(|m| matches!(m, Model::Supertonic | Model::Piper(_)))
     }
 
     fn rescan(&mut self) {
@@ -227,7 +227,7 @@ impl ModelsPanel {
                         .on_hover_text(error);
                 }
             }
-            for model in [Model::Speech, Model::Gemma, Model::Voice] {
+            for model in [Model::Speech, Model::Gemma, Model::Supertonic] {
                 self.row(ui, &model, &mut actions, deletable);
             }
 
@@ -482,7 +482,11 @@ fn describe(model: &Model) -> String {
     match model {
         Model::Speech => "Speech recognition (needed)".to_owned(),
         Model::Gemma => "TranslateGemma 12B (GPU)".to_owned(),
-        Model::Voice => "Voice for speaking translations".to_owned(),
+        Model::Supertonic => "Supertonic voice (31 languages)".to_owned(),
+        Model::Piper(id) => {
+            let v = id.entry().info();
+            format!("{} ({}) voice {}, {}", v.language, v.region, v.name, v.quality.name())
+        }
         Model::OpusMt(p) => {
             let size = match p.size {
                 OpusSize::Big => "big",

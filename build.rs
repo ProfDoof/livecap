@@ -1,10 +1,22 @@
-//! On macOS, compiles the Swift files in swift/ into a static library and
+//! Turns data/piper-voices.toml into Rust, typing each voice by its licence
+//! terms (see src/models/voices.rs).
+//!
+//! On macOS, also compiles the Swift files in swift/ into a static library and
 //! links it, along with the Swift runtime and the Apple frameworks they use.
 //! On Windows, embeds the application manifest.
 
+#[path = "src/models/licence.rs"]
+#[allow(dead_code)]
+mod licence;
+
+use std::collections::BTreeSet;
 use std::env;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
+
+use licence::{Licence, Terms, terms_of};
+use serde::Deserialize;
 
 /// On Windows, embeds packaging/livecap.manifest in the executable (not in
 /// test binaries, which need no window).
@@ -21,8 +33,81 @@ const MACOS_MIN: &str = "15.0";
 
 const SWIFT_FILES: &[&str] = &["swift/AppleTranslation.swift", "swift/Window.swift"];
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceList {
+    voice: Vec<VoiceEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceEntry {
+    id: String,
+    lang: String,
+    language: String,
+    region: String,
+    name: String,
+    quality: String,
+    speakers: u32,
+    bytes: u64,
+    sha256: String,
+    licence: String,
+    base: Option<String>,
+    evidence: String,
+}
+
+/// Writes `$OUT_DIR/piper_voices.rs`. Any doubt about an entry stops the build.
+fn piper_voices(out: &std::path::Path) {
+    const LIST: &str = "data/piper-voices.toml";
+    println!("cargo:rerun-if-changed={LIST}");
+    println!("cargo:rerun-if-changed=src/models/licence.rs");
+    let text = std::fs::read_to_string(LIST).unwrap_or_else(|e| panic!("could not read {LIST}: {e}"));
+    let list: VoiceList = toml::from_str(&text).unwrap_or_else(|e| panic!("{LIST}: {e}"));
+    let licence = |id: &str, voice: &str| {
+        Licence::from_id(id).unwrap_or_else(|| panic!("{LIST}: {voice} has licence {id:?}, which src/models/licence.rs does not know"))
+    };
+    let mut seen = BTreeSet::new();
+    let mut code = String::new();
+    let mut entries = Vec::new();
+    for (i, v) in list.voice.iter().enumerate() {
+        assert!(seen.insert(&v.id), "{LIST}: {} is listed twice", v.id);
+        let valid_id = !v.id.is_empty() && v.id.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+        assert!(valid_id, "{LIST}: {:?} is not a voice id", v.id);
+        assert!(v.speakers >= 1, "{LIST}: {} has no speakers", v.id);
+        let quality = match v.quality.as_str() {
+            "x_low" => "XLow",
+            "low" => "Low",
+            "medium" => "Medium",
+            "high" => "High",
+            q => panic!("{LIST}: {} has quality {q:?}", v.id),
+        };
+        let own = licence(&v.licence, &v.id);
+        let base = v.base.as_deref().map(|b| licence(b, &v.id));
+        let (ty, variant) = match terms_of(own, base) {
+            Terms::AnyUse => ("AnyUse", "AnyUse"),
+            Terms::WithRules => ("WithRules", "WithRules"),
+            Terms::NonCommercial => ("NonCommercial", "NonCommercial"),
+        };
+        let base = base.map_or("None".to_owned(), |b| format!("Some(Licence::{b:?})"));
+        // Sha256::hex is a const fn: a malformed digest fails the build.
+        writeln!(
+            code,
+            "static V{i}: PiperVoice<{ty}> = PiperVoice {{ info: PiperInfo {{ id: {:?}, lang: {:?}, language: {:?}, \
+             region: {:?}, name: {:?}, quality: Quality::{quality}, speakers: {}, bytes: {}, \
+             sha256: Sha256::hex({:?}), licence: Licence::{own:?}, base: {base}, evidence: {:?} }}, _terms: PhantomData }};",
+            v.id, v.lang, v.language, v.region, v.name, v.speakers, v.bytes, v.sha256, v.evidence
+        )
+        .unwrap();
+        entries.push(format!("PiperEntry::{variant}(&V{i})"));
+    }
+    writeln!(code, "static VOICES: [PiperEntry; {}] = [{}];", entries.len(), entries.join(", ")).unwrap();
+    std::fs::write(out.join("piper_voices.rs"), code).unwrap();
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=swift");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    piper_voices(&out);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_manifest();
     }
@@ -30,7 +115,6 @@ fn main() {
         return;
     }
 
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
         other => other,

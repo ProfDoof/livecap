@@ -11,6 +11,11 @@
 
 mod catalog;
 mod download;
+// Also compiled into build.rs and tools/voice-catalog, which use the parts
+// the app does not (Licence::from_id, licences no listed voice has yet).
+#[allow(dead_code)]
+mod licence;
+mod voices;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +25,8 @@ use anyhow::{Context, Result, bail};
 
 pub use catalog::{Catalog, Model, Offer, OpusPair};
 pub use download::{Cancelled, Progress};
+pub use licence::Terms;
+pub use voices::{NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice};
 
 use crate::translate::Lang;
 
@@ -27,9 +34,9 @@ const PARAKEET_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 const SILERO_FILE: &str = "silero_vad.onnx";
 const GEMMA_DIR: &str = "translategemma-12b-it";
 const GEMMA_FILE: &str = "translategemma-12b-it.Q5_K_M.gguf";
-const VOICE_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
+const SUPERTONIC_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
 /// The files of the Supertonic 3 voice.
-const VOICE_FILES: [&str; 7] = [
+const SUPERTONIC_FILES: [&str; 7] = [
     "duration_predictor.int8.onnx",
     "text_encoder.int8.onnx",
     "vector_estimator.int8.onnx",
@@ -68,31 +75,31 @@ pub struct SpeechModels {
 }
 
 /// The Supertonic 3 voice, known to be on disk.
-pub struct VoiceModel {
+pub struct SupertonicModel {
     dir: PathBuf,
 }
 
-impl VoiceModel {
+impl SupertonicModel {
     pub fn duration_predictor(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[0])
+        self.dir.join(SUPERTONIC_FILES[0])
     }
     pub fn text_encoder(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[1])
+        self.dir.join(SUPERTONIC_FILES[1])
     }
     pub fn vector_estimator(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[2])
+        self.dir.join(SUPERTONIC_FILES[2])
     }
     pub fn vocoder(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[3])
+        self.dir.join(SUPERTONIC_FILES[3])
     }
     pub fn tts_json(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[4])
+        self.dir.join(SUPERTONIC_FILES[4])
     }
     pub fn unicode_indexer(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[5])
+        self.dir.join(SUPERTONIC_FILES[5])
     }
     pub fn voice_styles(&self) -> PathBuf {
-        self.dir.join(VOICE_FILES[6])
+        self.dir.join(SUPERTONIC_FILES[6])
     }
 }
 
@@ -238,13 +245,24 @@ impl ModelStore {
         Ok(GemmaModel { gguf })
     }
 
-    /// The voice that speaks translations, if it is installed.
-    pub fn voice(&self) -> Result<VoiceModel> {
-        let dir = self.root.join(VOICE_DIR);
-        if !VOICE_FILES.iter().all(|f| dir.join(f).is_file()) {
-            bail!("the voice is not installed; run `livecap models add voice`");
+    /// The Supertonic voice, if it is installed.
+    pub fn supertonic(&self) -> Result<SupertonicModel> {
+        let dir = self.root.join(SUPERTONIC_DIR);
+        if !SUPERTONIC_FILES.iter().all(|f| dir.join(f).is_file()) {
+            bail!("the Supertonic voice is not installed; run `livecap models add supertonic`");
         }
-        Ok(VoiceModel { dir })
+        Ok(SupertonicModel { dir })
+    }
+
+    /// A Piper voice, if it is installed. It keeps the voice's terms.
+    pub fn piper<P: Permission>(&self, voice: &'static PiperVoice<P>) -> Result<PiperModel<P>> {
+        let model = PiperModel { dir: self.root.join(voice.info.folder()), voice };
+        let missing: Vec<_> = model.files().filter(|f| !f.exists()).collect();
+        if !missing.is_empty() {
+            let list = missing.iter().map(|m| format!("  {}", m.display())).collect::<Vec<_>>().join("\n");
+            bail!("the voice {} is not installed; run `livecap models add piper-{}`.\n{list}", voice.info.id, voice.info.id);
+        }
+        Ok(model)
     }
 
     pub fn is_installed(&self, model: &Model) -> bool {
@@ -252,7 +270,12 @@ impl ModelStore {
             Model::Speech => self.speech().is_ok(),
             Model::Gemma => self.translategemma().is_ok(),
             Model::OpusMt(p) => self.opus_mt(p.size, &p.from, &p.to).is_ok(),
-            Model::Voice => self.voice().is_ok(),
+            Model::Supertonic => self.supertonic().is_ok(),
+            Model::Piper(id) => match id.entry() {
+                PiperEntry::AnyUse(v) => self.piper(v).is_ok(),
+                PiperEntry::WithRules(v) => self.piper(v).is_ok(),
+                PiperEntry::NonCommercial(v) => self.piper(v).is_ok(),
+            },
         }
     }
 
@@ -262,8 +285,12 @@ impl ModelStore {
             .into_iter()
             .flatten()
             .flatten()
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<Model>().ok())
-            .chain([Model::Speech, Model::Gemma, Model::Voice])
+            // Piper voices unpack into vits-piper-<voice>, and are named piper-<voice>.
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                name.strip_prefix("vits-").unwrap_or(&name).parse::<Model>().ok()
+            })
+            .chain([Model::Speech, Model::Gemma, Model::Supertonic])
             .filter(|m| self.is_installed(m))
             .collect();
         models.sort();
@@ -319,6 +346,36 @@ impl ModelStore {
         download::remove(&staging)?;
         let _ = staging.parent().map(fs::remove_dir);
         Ok(())
+    }
+}
+
+/// An installed Piper voice, under the terms `P`.
+pub struct PiperModel<P: Permission> {
+    dir: PathBuf,
+    voice: &'static PiperVoice<P>,
+}
+
+impl<P: Permission> PiperModel<P> {
+    fn files(&self) -> impl Iterator<Item = PathBuf> {
+        [self.onnx(), self.onnx_json(), self.tokens(), self.espeak_data()].into_iter()
+    }
+
+    pub fn onnx(&self) -> PathBuf {
+        self.dir.join(format!("{}.onnx", self.voice.info.id))
+    }
+
+    /// Piper's settings for the voice, including its espeak-ng voice.
+    pub fn onnx_json(&self) -> PathBuf {
+        self.dir.join(format!("{}.onnx.json", self.voice.info.id))
+    }
+
+    pub fn tokens(&self) -> PathBuf {
+        self.dir.join("tokens.txt")
+    }
+
+    /// espeak-ng's pronunciation data, which comes with each voice.
+    pub fn espeak_data(&self) -> PathBuf {
+        self.dir.join("espeak-ng-data")
     }
 }
 

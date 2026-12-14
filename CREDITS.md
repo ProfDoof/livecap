@@ -14,6 +14,7 @@ below.
 | [CTranslate2](https://github.com/OpenNMT/CTranslate2) (OpenNMT), via [ct2rs](https://github.com/jkawamoto/ctranslate2-rs) | Runs the Opus-MT translation models | MIT |
 | [llama.cpp](https://github.com/ggml-org/llama.cpp), via [llama-cpp-2](https://github.com/utilityai/llama-cpp-rs) | Runs TranslateGemma | MIT, MIT or Apache-2.0 |
 | [egui and eframe](https://github.com/emilk/egui) | The window | MIT or Apache-2.0 |
+| [eSpeak NG](https://github.com/espeak-ng/espeak-ng), via [espeak-rs-sys](https://github.com/thewh1teagle/piper-rs) | Pronunciation for Piper voices | GPL-3.0-or-later; the crate MIT |
 | [cpal](https://github.com/RustAudio/cpal) | Microphone, system audio and playback | Apache-2.0 |
 
 Every Rust crate livecap uses carries its own licence, listed in its
@@ -33,5 +34,7 @@ to you when you use it.
 | [Opus-MT](https://github.com/Helsinki-NLP/Opus-MT) translation models | Language Technology Research Group, University of Helsinki | CC-BY-4.0 |
 | [TranslateGemma](https://huggingface.co/google/translategemma-12b-it), translation | Google, quantized by mradermacher | Gemma Terms of Use |
 | [Supertonic 3](https://github.com/supertone-inc/supertonic), the voice for speaking translations | Supertone, converted by k2-fsa | OpenRAIL-M |
+
+| [Piper voices](https://huggingface.co/rhasspy/piper-voices), for speaking translations | Each voice's maker, through the Open Home Foundation's Piper project; converted by k2-fsa | Each voice's own, listed with it in data/piper-voices.toml, with where it was read |
 
 Apple Translation, used on macOS, is part of the operating system.

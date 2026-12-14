@@ -1,0 +1,1529 @@
+# The Piper voices livecap offers. Written by tools/voice-catalog; do not edit by hand.
+# `licence` is the voice's own; `base` is the licence of the voice it was trained from.
+
+[[voice]]
+id = "ca_ES-upc_ona-medium"
+lang = "ca-ES"
+language = "Catalan"
+region = "Spain"
+name = "upc_ona"
+quality = "medium"
+speakers = 1
+bytes = 67223188
+sha256 = "b6c50f22e13cfc72ce51c496d22b987adf6704047f6d342968197b4b0b3127a5"
+licence = "CC-BY-SA-3.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ca/ca_ES/upc_ona/medium/MODEL_CARD"
+
+[[voice]]
+id = "ca_ES-upc_ona-x_low"
+lang = "ca-ES"
+language = "Catalan"
+region = "Spain"
+name = "upc_ona"
+quality = "x_low"
+speakers = 1
+bytes = 26522253
+sha256 = "dd22f292484adb78f2ded2acdc181f75576c86019c16965684b0a25887793a7a"
+licence = "CC-BY-SA-3.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ca/ca_ES/upc_ona/x_low/MODEL_CARD"
+
+[[voice]]
+id = "ca_ES-upc_pau-x_low"
+lang = "ca-ES"
+language = "Catalan"
+region = "Spain"
+name = "upc_pau"
+quality = "x_low"
+speakers = 1
+bytes = 26520095
+sha256 = "9c06bc1c2fa9f132df02f413d5b3a93b37682edcb6d41be97b725775bf5e28ba"
+licence = "CC-BY-SA-3.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ca/ca_ES/upc_pau/x_low/MODEL_CARD"
+
+[[voice]]
+id = "cs_CZ-jirka-low"
+lang = "cs-CZ"
+language = "Czech"
+region = "Czech Republic"
+name = "jirka"
+quality = "low"
+speakers = 1
+bytes = 67185771
+sha256 = "1814c62773ce1b29311b13e7094452d3b7e704e7784a3736510a153f863c3e83"
+licence = "CC0-1.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/cs/cs_CZ/jirka/low/MODEL_CARD"
+
+[[voice]]
+id = "cs_CZ-jirka-medium"
+lang = "cs-CZ"
+language = "Czech"
+region = "Czech Republic"
+name = "jirka"
+quality = "medium"
+speakers = 1
+bytes = 67212775
+sha256 = "321aafd83dd89b3d5b2c36c5898e0710d4f472f3c191cb7f73901a89b7f8539f"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/cs/cs_CZ/jirka/medium/MODEL_CARD"
+
+[[voice]]
+id = "cy_GB-bu_tts-medium"
+lang = "cy-GB"
+language = "Welsh"
+region = "Great Britain"
+name = "bu_tts"
+quality = "medium"
+speakers = 7
+bytes = 80313215
+sha256 = "09e5fd87e68ff28ffa9fbfd58a0e307acb6a45c572db1d4c06ed98f01ff5fe6a"
+licence = "CC-BY"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/cy/cy_GB/bu_tts/medium/MODEL_CARD"
+
+[[voice]]
+id = "da_DK-talesyntese-medium"
+lang = "da-DK"
+language = "Danish"
+region = "Denmark"
+name = "talesyntese"
+quality = "medium"
+speakers = 1
+bytes = 67185257
+sha256 = "f2e2cbcdb2b21e76f93635b35105d07b37997ace434d7289d04b689a97c19bd0"
+licence = "CC0-1.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/da/da_DK/talesyntese/medium/MODEL_CARD"
+
+[[voice]]
+id = "de_DE-kerstin-low"
+lang = "de-DE"
+language = "German"
+region = "Germany"
+name = "kerstin"
+quality = "low"
+speakers = 1
+bytes = 67107768
+sha256 = "4bfe121d5f690a3b87acecd7ae1e70b48f4589ce6ae9f45a1809e6eb19fad97b"
+licence = "CC0-1.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/kerstin/low/MODEL_CARD"
+
+[[voice]]
+id = "de_DE-pavoque-low"
+lang = "de-DE"
+language = "German"
+region = "Germany"
+name = "pavoque"
+quality = "low"
+speakers = 1
+bytes = 67113377
+sha256 = "5fcd4dad1c6c8362027d7359e54ddf482b7e6ac4af6751b5df0ea1899b698f54"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/pavoque/low/MODEL_CARD"
+
+[[voice]]
+id = "de_DE-thorsten-high"
+lang = "de-DE"
+language = "German"
+region = "Germany"
+name = "thorsten"
+quality = "high"
+speakers = 1
+bytes = 115591546
+sha256 = "dd4ed1b0d42c30a1a4862fc2b243e8044d52b8889c9ff3d1e99e92028888bc4a"
+licence = "CC0-1.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/high/MODEL_CARD"
+
+[[voice]]
+id = "de_DE-thorsten-low"
+lang = "de-DE"
+language = "German"
+region = "Germany"
+name = "thorsten"
+quality = "low"
+speakers = 1
+bytes = 67101576
+sha256 = "41fab35910fdcec4696b031951d8fd6c262e594cf77b35e1068fadbeb5a091a6"
+licence = "CC0-1.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/low/MODEL_CARD"
+
+[[voice]]
+id = "de_DE-thorsten-medium"
+lang = "de-DE"
+language = "German"
+region = "Germany"
+name = "thorsten"
+quality = "medium"
+speakers = 1
+bytes = 67214254
+sha256 = "50487d9c95fdf2191f31d2588569381063ba1591dcd4c7d4bdd30f12b2191714"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium/MODEL_CARD"
+
+[[voice]]
+id = "de_DE-thorsten_emotional-medium"
+lang = "de-DE"
+language = "German"
+region = "Germany"
+name = "thorsten_emotional"
+quality = "medium"
+speakers = 8
+bytes = 80215792
+sha256 = "4e55e6c7ba21700b6fb71e9544e1615bb348f74114799d23395826fdb33ee6f7"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten_emotional/medium/MODEL_CARD"
+
+[[voice]]
+id = "el_GR-rapunzelina-low"
+lang = "el-GR"
+language = "Greek"
+region = "Greece"
+name = "rapunzelina"
+quality = "low"
+speakers = 1
+bytes = 67105521
+sha256 = "bb868070a9ba0d7220b3d7c9291a998c2f60accdb73525bd63b8751b86dd4839"
+licence = "CC0-1.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/el/el_GR/rapunzelina/low/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-alan-low"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "alan"
+quality = "low"
+speakers = 1
+bytes = 67086942
+sha256 = "1308e730b7a12c3b64b669d65daa0138fcb83b1a086edee92fa9fa68cb0290dd"
+licence = "Mycroft-non-commercial"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/low/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-alan-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "alan"
+quality = "medium"
+speakers = 1
+bytes = 67220121
+sha256 = "a48d4017da0f77668b27bed63fe6e04dd64c6397e1fadad4f460efb0ef7c9012"
+licence = "Mycroft-non-commercial"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alan/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-alba-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "alba"
+quality = "medium"
+speakers = 1
+bytes = 67212349
+sha256 = "fcd45962906933eec4431d3688f7d74aaac8713c87c6717f91fd3b23463aa1a1"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/alba/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-aru-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "aru"
+quality = "medium"
+speakers = 12
+bytes = 80309222
+sha256 = "15b6e7a545d899167a688a054b95730ec8cdfd35d27d00bab1dc5234c4a451a0"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/aru/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-cori-high"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "cori"
+quality = "high"
+speakers = 1
+bytes = 115574061
+sha256 = "42922f07738fcde2e49eed4e959635692f73b933de35a6b7c1010162ff566292"
+licence = "public-domain"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/high/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-cori-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "cori"
+quality = "medium"
+speakers = 1
+bytes = 67257412
+sha256 = "49c9a5361bbdd95d7ca9687c4de11e5908481f65e7c7c368960df79949fdac2b"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/cori/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-northern_english_male-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "northern_english_male"
+quality = "medium"
+speakers = 1
+bytes = 67210490
+sha256 = "2bb2c1e709f58c11f17c693b3b38f500e110e7f54f2651774ec48b8d41f12c55"
+licence = "CC-BY-SA-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/northern_english_male/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-semaine-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "semaine"
+quality = "medium"
+speakers = 4
+bytes = 80241918
+sha256 = "b2a1e39062fce8f7fb14b7fa5fb93d89c58e3af2245270387f408099f5a2da9f"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/semaine/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-southern_english_female-low"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "southern_english_female"
+quality = "low"
+speakers = 1
+bytes = 67073626
+sha256 = "448e7723c66531c62004864382044b29703a2616699833ec7fe1205de9f549ce"
+licence = "CC-BY-SA-4.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/southern_english_female/low/MODEL_CARD"
+
+[[voice]]
+id = "en_GB-vctk-medium"
+lang = "en-GB"
+language = "English"
+region = "Great Britain"
+name = "vctk"
+quality = "medium"
+speakers = 109
+bytes = 80488085
+sha256 = "abafd35bdab0a72a3c6b947228ae3cccdf3624db83313c77d1abb5cbc75e1f64"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/vctk/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-hfc_female-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "hfc_female"
+quality = "medium"
+speakers = 1
+bytes = 67228166
+sha256 = "3fffdceb0c65bd9415a085d09c3cb88cc82f9d74a6ca453f8ce7fc5eaee81ff8"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/hfc_female/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-hfc_male-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "hfc_male"
+quality = "medium"
+speakers = 1
+bytes = 67214049
+sha256 = "76388f84acfca8ba5c0ed1636a26ada14c598abd52e76f110d4756fe326fc5f2"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/hfc_male/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-joe-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "joe"
+quality = "medium"
+speakers = 1
+bytes = 67169394
+sha256 = "261b903a1fb2ce621e2b5b14233cd41223c3b9f9590f896c11daee4df22d9bd3"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/joe/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-kathleen-low"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "kathleen"
+quality = "low"
+speakers = 1
+bytes = 67118360
+sha256 = "3dd0adaf077e19de32876608c3ac3d4a0a46a6f06310cc7a5633b3b47d762cde"
+licence = "CC0-1.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/kathleen/low/MODEL_CARD"
+
+[[voice]]
+id = "en_US-kristin-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "kristin"
+quality = "medium"
+speakers = 1
+bytes = 67259230
+sha256 = "c2206f572df2956c50b1ae3367eebce3853c663e890cba8048cd62b1e4dbe6c7"
+licence = "public-domain"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/kristin/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-l2arctic-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "l2arctic"
+quality = "medium"
+speakers = 24
+bytes = 80314104
+sha256 = "d6cde876d7a04502c5f2cb7e2f7413c0040629bc0ba6a5c07b32f27c02c96ed0"
+licence = "CC-BY-NC-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/l2arctic/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-lessac-high"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "lessac"
+quality = "high"
+speakers = 1
+bytes = 115545841
+sha256 = "8619d204c7005866fe4f420181dfa79622af6a6222389f0b0818d2af31e0db0e"
+licence = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/high/MODEL_CARD"
+
+[[voice]]
+id = "en_US-lessac-low"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "lessac"
+quality = "low"
+speakers = 1
+bytes = 67097098
+sha256 = "8fb427b8637334072ee5723d72fa418c45bfdd4b7deebeacdf2938662618c1cb"
+licence = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/low/MODEL_CARD"
+
+[[voice]]
+id = "en_US-lessac-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "lessac"
+quality = "medium"
+speakers = 1
+bytes = 67230653
+sha256 = "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e"
+licence = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-libritts-high"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "libritts"
+quality = "high"
+speakers = 904
+bytes = 131033598
+sha256 = "d9d35056703fd38ed38e95c202a50f603fefdc8a92a7b6332c4f1a41616eac72"
+licence = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/libritts/high/MODEL_CARD"
+
+[[voice]]
+id = "en_US-libritts_r-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "libritts_r"
+quality = "medium"
+speakers = 904
+bytes = 82038311
+sha256 = "10dc268f3e371696d721486123e2705a9fc1faa113491979fde4d88dba1f1b1c"
+licence = "CC-BY-4.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/libritts_r/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-ljspeech-high"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "ljspeech"
+quality = "high"
+speakers = 1
+bytes = 115817679
+sha256 = "00c6408d2409050312193b0d40ae07fde28af7d3d45a56efcc55440db516b935"
+licence = "public-domain"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/high/MODEL_CARD"
+
+[[voice]]
+id = "en_US-ljspeech-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "ljspeech"
+quality = "medium"
+speakers = 1
+bytes = 67169893
+sha256 = "3dfb4b759d8be032a4903a9538d128b0fda2a06ab1de6cbc2d93a97e2dd83dba"
+licence = "public-domain"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ljspeech/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-norman-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "norman"
+quality = "medium"
+speakers = 1
+bytes = 67203672
+sha256 = "1f32065d480abe9abc7c7f91442125d0b34c1cc065d1e600466cac408eabf3b8"
+licence = "public-domain"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/norman/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-reza_ibrahim-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "reza_ibrahim"
+quality = "medium"
+speakers = 1
+bytes = 67214755
+sha256 = "025f5702bf39722782937aef5bc4ff9a1ef67fb0f1d0c0952c9c4ead25be19cc"
+licence = "CC0-1.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/reza_ibrahim/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-ryan-high"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "ryan"
+quality = "high"
+speakers = 1
+bytes = 115630708
+sha256 = "6a71edf4d308b9cb2eaeadc8d1f3c6bf96120ecb7fe52c29a2b6e139c59760ed"
+licence = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/high/MODEL_CARD"
+
+[[voice]]
+id = "en_US-ryan-low"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "ryan"
+quality = "low"
+speakers = 1
+bytes = 67100179
+sha256 = "08d0522884652402b32d6995d9df776e85c7451a333fabe97e9e4635faf568ac"
+licence = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/low/MODEL_CARD"
+
+[[voice]]
+id = "en_US-ryan-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "ryan"
+quality = "medium"
+speakers = 1
+bytes = 67213100
+sha256 = "c546af78b6395b4e7c4ce1ed899438b64426a362f5d4ec5fecd090ded9ad7505"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/ryan/medium/MODEL_CARD"
+
+[[voice]]
+id = "en_US-sam-medium"
+lang = "en-US"
+language = "English"
+region = "United States"
+name = "sam"
+quality = "medium"
+speakers = 1
+bytes = 67249919
+sha256 = "7bcfcf73d7eb3dc7d2cba41ef4b1474d08819b581bafa9e9200821d607b74639"
+licence = "Apache-2.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/sam/medium/MODEL_CARD"
+
+[[voice]]
+id = "es_AR-daniela-high"
+lang = "es-AR"
+language = "Spanish"
+region = "Argentina"
+name = "daniela"
+quality = "high"
+speakers = 1
+bytes = 115562134
+sha256 = "71cbf6b7f646ab74f3c51336151abef41e6c54467ac929ffdb19ed706a07dd7b"
+licence = "CC-BY-SA-4.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_AR/daniela/high/MODEL_CARD"
+
+[[voice]]
+id = "es_ES-carlfm-x_low"
+lang = "es-ES"
+language = "Spanish"
+region = "Spain"
+name = "carlfm"
+quality = "x_low"
+speakers = 1
+bytes = 26520563
+sha256 = "15585c5add2ab1915ce69e8c966c7c9fb0b6afb21f9b92f18110fda5a4787f99"
+licence = "public-domain"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/carlfm/x_low/MODEL_CARD"
+
+[[voice]]
+id = "es_ES-davefx-medium"
+lang = "es-ES"
+language = "Spanish"
+region = "Spain"
+name = "davefx"
+quality = "medium"
+speakers = 1
+bytes = 67184952
+sha256 = "a3f6beb54a9cb893279f72978a22f807a4d9fc9c7848157b524d5cc7b7f58b22"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/davefx/medium/MODEL_CARD"
+
+[[voice]]
+id = "es_ES-miro-high"
+lang = "es-ES"
+language = "Spanish"
+region = "Spain"
+name = "miro"
+quality = "high"
+speakers = 1
+bytes = 67162898
+sha256 = "15c7593c9e6eed29b48df983708672091c6ce3556485f351c2eb917cf3e5c2db"
+licence = "CC-BY-NC-SA-4.0"
+evidence = "README.md inside vits-piper-es_ES-miro-high.tar.bz2 (OpenVoiceOS/pipertts_es-ES_miro, trained on synthetic data)"
+
+[[voice]]
+id = "es_ES-sharvard-medium"
+lang = "es-ES"
+language = "Spanish"
+region = "Spain"
+name = "sharvard"
+quality = "medium"
+speakers = 2
+bytes = 80318184
+sha256 = "b30a7a83df0518f0ee1c7039506648cade99f1f9b498fc49ed2ced2e2536bb5a"
+licence = "CC-BY-3.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_ES/sharvard/medium/MODEL_CARD"
+
+[[voice]]
+id = "es_MX-ald-medium"
+lang = "es-MX"
+language = "Spanish"
+region = "Mexico"
+name = "ald"
+quality = "medium"
+speakers = 1
+bytes = 67196497
+sha256 = "c60cf7bc853eb01a875fba0756523fecf9d9f46c763b19785d223fc981fb4fb6"
+licence = "Unlicense"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium/MODEL_CARD"
+
+[[voice]]
+id = "eu_ES-antton-medium"
+lang = "eu-ES"
+language = "Basque"
+region = "Spain"
+name = "antton"
+quality = "medium"
+speakers = 1
+bytes = 67216651
+sha256 = "94ea0b459cc883913961f164f49a63d4d419394897ca6f9755f68eeeb1b06747"
+licence = "CC-BY-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/eu/eu_ES/antton/medium/MODEL_CARD"
+
+[[voice]]
+id = "eu_ES-maider-medium"
+lang = "eu-ES"
+language = "Basque"
+region = "Spain"
+name = "maider"
+quality = "medium"
+speakers = 1
+bytes = 67247291
+sha256 = "60493b81a7f117ea96b6efc841d7465c1d4107ea72ef553ff91f92f72fbd95c1"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/eu/eu_ES/maider/medium/MODEL_CARD"
+
+[[voice]]
+id = "fa_IR-amir-medium"
+lang = "fa-IR"
+language = "Farsi"
+region = "Iran"
+name = "amir"
+quality = "medium"
+speakers = 1
+bytes = 67180373
+sha256 = "46af65c1cdd86ec300db3998f2bf31a68d9e38da930c0655c1ff6f610e84f864"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fa/fa_IR/amir/medium/MODEL_CARD"
+
+[[voice]]
+id = "fa_IR-reza_ibrahim-medium"
+lang = "fa-IR"
+language = "Farsi"
+region = "Iran"
+name = "reza_ibrahim"
+quality = "medium"
+speakers = 1
+bytes = 67187249
+sha256 = "c5a6c1da647f93e284c7956013dd2262210365b80a4870bc28f1ba7bc1f00bfe"
+licence = "CC0-1.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fa/fa_IR/reza_ibrahim/medium/MODEL_CARD"
+
+[[voice]]
+id = "fi_FI-harri-low"
+lang = "fi-FI"
+language = "Finnish"
+region = "Finland"
+name = "harri"
+quality = "low"
+speakers = 1
+bytes = 67101909
+sha256 = "cadbf6ae76204113557924c59f425c8b8ef2c8276ee44ebb0194a6dc0adbc796"
+licence = "CC0-1.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fi/fi_FI/harri/low/MODEL_CARD"
+
+[[voice]]
+id = "fi_FI-harri-medium"
+lang = "fi-FI"
+language = "Finnish"
+region = "Finland"
+name = "harri"
+quality = "medium"
+speakers = 1
+bytes = 67205198
+sha256 = "a7fd608e73983c366a5e0bcd13382e6529a6749f67efc406b5a7f9021e3a8b1d"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fi/fi_FI/harri/medium/MODEL_CARD"
+
+[[voice]]
+id = "fr_FR-gilles-low"
+lang = "fr-FR"
+language = "French"
+region = "France"
+name = "gilles"
+quality = "low"
+speakers = 1
+bytes = 67094350
+sha256 = "9f4fdd2650f52638e5d890d330b4ee3a30fc6bb91d6ae6f37e639d0f474bc521"
+licence = "CC0-1.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/gilles/low/MODEL_CARD"
+
+[[voice]]
+id = "fr_FR-siwis-low"
+lang = "fr-FR"
+language = "French"
+region = "France"
+name = "siwis"
+quality = "low"
+speakers = 1
+bytes = 26522254
+sha256 = "3d69170c160c8375c4123901a72a3845222b39456d39ab74f5bbd7310952b5af"
+licence = "CC-BY-4.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/low/MODEL_CARD"
+
+[[voice]]
+id = "fr_FR-siwis-medium"
+lang = "fr-FR"
+language = "French"
+region = "France"
+name = "siwis"
+quality = "medium"
+speakers = 1
+bytes = 67207459
+sha256 = "375909aa30842b3a4efa10b1beb1d761af792960ae6873b4d53889f96c66195b"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/MODEL_CARD"
+
+[[voice]]
+id = "fr_FR-upmc-medium"
+lang = "fr-FR"
+language = "French"
+region = "France"
+name = "upmc"
+quality = "medium"
+speakers = 2
+bytes = 80422639
+sha256 = "e9830a331a16f6cc5ef3116a287065e015d3495c3f56b974889a266da7f89a7f"
+licence = "CC-BY-SA-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/upmc/medium/MODEL_CARD"
+
+[[voice]]
+id = "hi_IN-pratham-medium"
+lang = "hi-IN"
+language = "Hindi"
+region = "India"
+name = "pratham"
+quality = "medium"
+speakers = 1
+bytes = 67238438
+sha256 = "2084d321e1d2752f2b64ed3012ba27751df01a80da46f52920098cdcb7e35648"
+licence = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/pratham/medium/MODEL_CARD"
+
+[[voice]]
+id = "hi_IN-priyamvada-medium"
+lang = "hi-IN"
+language = "Hindi"
+region = "India"
+name = "priyamvada"
+quality = "medium"
+speakers = 1
+bytes = 67240610
+sha256 = "399d91cc97eb288725633261f26b715f9a971e3bf7ec4fa1d7910cd0080d37eb"
+licence = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hi/hi_IN/priyamvada/medium/MODEL_CARD"
+
+[[voice]]
+id = "hu_HU-anna-medium"
+lang = "hu-HU"
+language = "Hungarian"
+region = "Hungary"
+name = "anna"
+quality = "medium"
+speakers = 1
+bytes = 67167701
+sha256 = "c67b13e57b71eca19098fe499afc35ebce8f63a0b524017c786af2025821216a"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hu/hu_HU/anna/medium/MODEL_CARD"
+
+[[voice]]
+id = "hu_HU-berta-medium"
+lang = "hu-HU"
+language = "Hungarian"
+region = "Hungary"
+name = "berta"
+quality = "medium"
+speakers = 1
+bytes = 67178197
+sha256 = "a00ba073fa7f8e1b2be58f881b24892e2dca16c3c5979ee4ea4bc6ccdd89dbc0"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hu/hu_HU/berta/medium/MODEL_CARD"
+
+[[voice]]
+id = "hu_HU-imre-medium"
+lang = "hu-HU"
+language = "Hungarian"
+region = "Hungary"
+name = "imre"
+quality = "medium"
+speakers = 1
+bytes = 67218203
+sha256 = "7be44b928bb26b03e403660894cd8210828dd8a0e9dccc4bade4a1632fc4f8c4"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/hu/hu_HU/imre/medium/MODEL_CARD"
+
+[[voice]]
+id = "id_ID-news_tts-medium"
+lang = "id-ID"
+language = "Indonesian"
+region = "Indonesia"
+name = "news_tts"
+quality = "medium"
+speakers = 1
+bytes = 67243848
+sha256 = "634b0169fe41c368e9fafe128f30647f9e0301e852ce503cd78146db524f1f12"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/id/id_ID/news_tts/medium/MODEL_CARD"
+
+[[voice]]
+id = "it_IT-paola-medium"
+lang = "it-IT"
+language = "Italian"
+region = "Italy"
+name = "paola"
+quality = "medium"
+speakers = 1
+bytes = 67221173
+sha256 = "7541f75778afa164e44e34baaef63befad7698595df26a95ca944b63ef1a16b4"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/it/it_IT/paola/medium/MODEL_CARD"
+
+[[voice]]
+id = "kk_KZ-iseke-x_low"
+lang = "kk-KZ"
+language = "Kazakh"
+region = "Kazakhstan"
+name = "iseke"
+quality = "x_low"
+speakers = 1
+bytes = 26517675
+sha256 = "1a995dd9a0e0760942af5c7a3d84a688344ddb17dc51e95942848f855c9347eb"
+licence = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/kk/kk_KZ/iseke/x_low/MODEL_CARD"
+
+[[voice]]
+id = "kk_KZ-issai-high"
+lang = "kk-KZ"
+language = "Kazakh"
+region = "Kazakhstan"
+name = "issai"
+quality = "high"
+speakers = 6
+bytes = 129278805
+sha256 = "6c59955f7f5e3fc50b130ced59a430eb4ef62d69155af4ce836db0dde4a42682"
+licence = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/kk/kk_KZ/issai/high/MODEL_CARD"
+
+[[voice]]
+id = "kk_KZ-raya-x_low"
+lang = "kk-KZ"
+language = "Kazakh"
+region = "Kazakhstan"
+name = "raya"
+quality = "x_low"
+speakers = 1
+bytes = 26497880
+sha256 = "fce067c8c078d96586fba3a429b1acbf7911a1248b04eebfebab2cf110966ce0"
+licence = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/kk/kk_KZ/raya/x_low/MODEL_CARD"
+
+[[voice]]
+id = "ku_TR-berfin_renas-medium"
+lang = "ku-TR"
+language = "Kurmanji Kurdish"
+region = "Turkey"
+name = "berfin_renas"
+quality = "medium"
+speakers = 2
+bytes = 80263336
+sha256 = "b72695bc6f1ac30eba67bc096c5cc5be0ddafac948efc3231f217d1c49b7cfaa"
+licence = "CC-BY-NC-4.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ku/ku_TR/berfin_renas/medium/MODEL_CARD"
+
+[[voice]]
+id = "lb_LU-marylux-medium"
+lang = "lb-LU"
+language = "Luxembourgish"
+region = "Luxembourg"
+name = "marylux"
+quality = "medium"
+speakers = 1
+bytes = 67184319
+sha256 = "f11117fc121db0d5c4dc46e07eac7b1d8ea719b04f0b381836a23050310ea5a4"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/lb/lb_LU/marylux/medium/MODEL_CARD"
+
+[[voice]]
+id = "lt_LT-ingute-medium"
+lang = "lt-LT"
+language = "Lithuanian"
+region = "Lithuania"
+name = "ingute"
+quality = "medium"
+speakers = 1
+bytes = 67236538
+sha256 = "c4caa61656c7575e3aa79ddc0ae4bcfdcf782244b5bb69e453659353004077f5"
+licence = "OpenRAIL-D"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/lt/lt_LT/ingute/medium/MODEL_CARD"
+
+[[voice]]
+id = "lt_LT-reginute1-medium"
+lang = "lt-LT"
+language = "Lithuanian"
+region = "Lithuania"
+name = "reginute1"
+quality = "medium"
+speakers = 1
+bytes = 67250751
+sha256 = "5a3ef97b213b8899a7fe77908ca353c3ecb1fb62a932b7974e949c00c7a23a9e"
+licence = "CC-BY-4.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/lt/lt_LT/reginute1/medium/MODEL_CARD"
+
+[[voice]]
+id = "ne_NP-chitwan-medium"
+lang = "ne-NP"
+language = "Nepali"
+region = "Nepal"
+name = "chitwan"
+quality = "medium"
+speakers = 1
+bytes = 67213467
+sha256 = "65fa157c090844bbe5b38c1c3e4321535f569fdbb526c08aaa2ad22c09d51279"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ne/ne_NP/chitwan/medium/MODEL_CARD"
+
+[[voice]]
+id = "ne_NP-google-medium"
+lang = "ne-NP"
+language = "Nepali"
+region = "Nepal"
+name = "google"
+quality = "medium"
+speakers = 18
+bytes = 80242801
+sha256 = "73c1e093451867779ec2b55cc3666de2db058019a2e7760e8c8f294a42caca2a"
+licence = "CC-BY-SA-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ne/ne_NP/google/medium/MODEL_CARD"
+
+[[voice]]
+id = "ne_NP-google-x_low"
+lang = "ne-NP"
+language = "Nepali"
+region = "Nepal"
+name = "google"
+quality = "x_low"
+speakers = 18
+bytes = 33214875
+sha256 = "135690fa3b6d43fe8c5f270c7bbb3fa927eed0a98d6ac07494a7ec70e7607ede"
+licence = "CC-BY-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ne/ne_NP/google/x_low/MODEL_CARD"
+
+[[voice]]
+id = "nl_BE-nathalie-medium"
+lang = "nl-BE"
+language = "Dutch"
+region = "Belgium"
+name = "nathalie"
+quality = "medium"
+speakers = 1
+bytes = 67226472
+sha256 = "c7484313abea395243e872196bc75181c07aad8120b8a61e0f6f4b3863b6a7c8"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_BE/nathalie/medium/MODEL_CARD"
+
+[[voice]]
+id = "nl_BE-nathalie-x_low"
+lang = "nl-BE"
+language = "Dutch"
+region = "Belgium"
+name = "nathalie"
+quality = "x_low"
+speakers = 1
+bytes = 26502603
+sha256 = "0cb6c3f702a12c12fb62c232ba5b206559edcf87c7dd2ed5faf2ec29fdb801e2"
+licence = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_BE/nathalie/x_low/MODEL_CARD"
+
+[[voice]]
+id = "nl_NL-alex-medium"
+lang = "nl-NL"
+language = "Dutch"
+region = "Netherlands"
+name = "alex"
+quality = "medium"
+speakers = 1
+bytes = 67172584
+sha256 = "52be645a8617eda0e592c604eb67f419fcb09376310c3ec7fc781beeb8e84bb6"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/alex/medium/MODEL_CARD"
+
+[[voice]]
+id = "nl_NL-pim-medium"
+lang = "nl-NL"
+language = "Dutch"
+region = "Netherlands"
+name = "pim"
+quality = "medium"
+speakers = 1
+bytes = 67240538
+sha256 = "e78ed301bf6fc66561a04c110754cd6928d772630a3b80b09a83f89410130171"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/pim/medium/MODEL_CARD"
+
+[[voice]]
+id = "nl_NL-ronnie-medium"
+lang = "nl-NL"
+language = "Dutch"
+region = "Netherlands"
+name = "ronnie"
+quality = "medium"
+speakers = 1
+bytes = 67194164
+sha256 = "d2cc688abf46054eba1d47b3b1406c742ccf66732cd47998a3ee727c1b96c09f"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/nl/nl_NL/ronnie/medium/MODEL_CARD"
+
+[[voice]]
+id = "no_NO-talesyntese-medium"
+lang = "no-NO"
+language = "Norwegian"
+region = "Norway"
+name = "talesyntese"
+quality = "medium"
+speakers = 1
+bytes = 67194829
+sha256 = "dcb7c36b7222e290cca1fd4cdecb474e7fd651dc5b0d3d42c33d416a8e62018b"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/no/no_NO/talesyntese/medium/MODEL_CARD"
+
+[[voice]]
+id = "pl_PL-bass-high"
+lang = "pl-PL"
+language = "Polish"
+region = "Poland"
+name = "bass"
+quality = "high"
+speakers = 1
+bytes = 115576949
+sha256 = "6640efabebff64f6ad066fa2b048b091961d63c2f5abf75eaebe81ddeeaea1e6"
+licence = "Apache-2.0"
+base = "Blizzard-2013"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/bass/high/MODEL_CARD"
+
+[[voice]]
+id = "pl_PL-darkman-medium"
+lang = "pl-PL"
+language = "Polish"
+region = "Poland"
+name = "darkman"
+quality = "medium"
+speakers = 1
+bytes = 67215635
+sha256 = "444727aa46eb6db645a2bc88fe73868e4bd7596b7f56ca39fad5ef53c41210d4"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/darkman/medium/MODEL_CARD"
+
+[[voice]]
+id = "pl_PL-gosia-medium"
+lang = "pl-PL"
+language = "Polish"
+region = "Poland"
+name = "gosia"
+quality = "medium"
+speakers = 1
+bytes = 67211182
+sha256 = "75bd34dcbdc4dd98d763954756b4b34b4208100497c836381542e4d73dcefa9c"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/gosia/medium/MODEL_CARD"
+
+[[voice]]
+id = "pl_PL-mc_speech-medium"
+lang = "pl-PL"
+language = "Polish"
+region = "Poland"
+name = "mc_speech"
+quality = "medium"
+speakers = 1
+bytes = 67234285
+sha256 = "6252744660fb9d2e4c93589b88d8d738df5003b0c651e52ed1202539aed77649"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pl/pl_PL/mc_speech/medium/MODEL_CARD"
+
+[[voice]]
+id = "pt_BR-cadu-medium"
+lang = "pt-BR"
+language = "Portuguese"
+region = "Brazil"
+name = "cadu"
+quality = "medium"
+speakers = 1
+bytes = 67207562
+sha256 = "aba78157d4b89acc17ddef15a70f4b2474f4c189d4de6035002ac7fec9d5d303"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/cadu/medium/MODEL_CARD"
+
+[[voice]]
+id = "pt_BR-edresson-low"
+lang = "pt-BR"
+language = "Portuguese"
+region = "Brazil"
+name = "edresson"
+quality = "low"
+speakers = 1
+bytes = 67081775
+sha256 = "670569e755cc48cda0a2f6a3ccba0698815566297069961edcd5f7daaf3d47a5"
+licence = "CC-BY-4.0"
+base = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/edresson/low/MODEL_CARD"
+
+[[voice]]
+id = "pt_BR-faber-medium"
+lang = "pt-BR"
+language = "Portuguese"
+region = "Brazil"
+name = "faber"
+quality = "medium"
+speakers = 1
+bytes = 67183065
+sha256 = "7add3f923ad6bc25ca8a192805fd1a64d1b3893e4611c4a9719545a825039a83"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/MODEL_CARD"
+
+[[voice]]
+id = "pt_BR-jeff-medium"
+lang = "pt-BR"
+language = "Portuguese"
+region = "Brazil"
+name = "jeff"
+quality = "medium"
+speakers = 1
+bytes = 67207052
+sha256 = "da4c870fc7b20600c74261b3e1dd1c816da2ce063e18c46e1f2cd86dea88f3f0"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/jeff/medium/MODEL_CARD"
+
+[[voice]]
+id = "ro_RO-mihai-medium"
+lang = "ro-RO"
+language = "Romanian"
+region = "Romania"
+name = "mihai"
+quality = "medium"
+speakers = 1
+bytes = 67182137
+sha256 = "cfbee3cdc25cf063339f69e189f4d93cc3be6610d267567537323ced3cf87f4d"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ro/ro_RO/mihai/medium/MODEL_CARD"
+
+[[voice]]
+id = "ru_RU-denis-medium"
+lang = "ru-RU"
+language = "Russian"
+region = "Russia"
+name = "denis"
+quality = "medium"
+speakers = 1
+bytes = 67190991
+sha256 = "efa4c18e0b5e32b81d1b6df36b9d312831e5d545200e27848ef926a4cd930300"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/denis/medium/MODEL_CARD"
+
+[[voice]]
+id = "ru_RU-dmitri-medium"
+lang = "ru-RU"
+language = "Russian"
+region = "Russia"
+name = "dmitri"
+quality = "medium"
+speakers = 1
+bytes = 67188551
+sha256 = "c86d0803737de13d441923ff3b3f309482fab8d7af3ec85949942809eb9a3660"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/MODEL_CARD"
+
+[[voice]]
+id = "ru_RU-ruslan-medium"
+lang = "ru-RU"
+language = "Russian"
+region = "Russia"
+name = "ruslan"
+quality = "medium"
+speakers = 1
+bytes = 67210684
+sha256 = "0690b1cad01f86e8db9ba988af24898bdc1af774e23cb2e46b9c730269b6fd83"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/ruslan/medium/MODEL_CARD"
+
+[[voice]]
+id = "sk_SK-lili-medium"
+lang = "sk-SK"
+language = "Slovak"
+region = "Slovakia"
+name = "lili"
+quality = "medium"
+speakers = 1
+bytes = 67183092
+sha256 = "a00dfbca5d34733862a59d9e309f4e94a92fccc9337c2b124de9a241b604fc0d"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/sk/sk_SK/lili/medium/MODEL_CARD"
+
+[[voice]]
+id = "sq_AL-edon-medium"
+lang = "sq-AL"
+language = "Albanian"
+region = "Albania"
+name = "edon"
+quality = "medium"
+speakers = 1
+bytes = 67191820
+sha256 = "2d7a3b3647a499ad40a28662edd5ff50eb8594ad7ace94a5d3525e280212bf99"
+licence = "CC0-1.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/sq/sq_AL/edon/medium/MODEL_CARD"
+
+[[voice]]
+id = "sr_RS-serbski_institut-medium"
+lang = "sr-RS"
+language = "Serbian"
+region = "Serbia"
+name = "serbski_institut"
+quality = "medium"
+speakers = 2
+bytes = 80298557
+sha256 = "b8c100e5ff885d11ff96ad92a953f4b82e1cd649f9ac60a77ae4553d37507b2b"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/sr/sr_RS/serbski_institut/medium/MODEL_CARD"
+
+[[voice]]
+id = "sv_SE-nst-medium"
+lang = "sv-SE"
+language = "Swedish"
+region = "Sweden"
+name = "nst"
+quality = "medium"
+speakers = 1
+bytes = 67144884
+sha256 = "5aed0f5ab75135fc3ba6a4f3567e171d72df753305b08a01ca42f79411587f67"
+licence = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/sv/sv_SE/nst/medium/MODEL_CARD"
+
+[[voice]]
+id = "tr_TR-dfki-medium"
+lang = "tr-TR"
+language = "Turkish"
+region = "Turkey"
+name = "dfki"
+quality = "medium"
+speakers = 1
+bytes = 67201221
+sha256 = "b63babaefcdd63202c7079aba25b72a2013825ad5895e2aeff03d1ae5a5b3bbf"
+licence = "CC-BY-NC-SA-4.0"
+base = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/tr/tr_TR/dfki/medium/MODEL_CARD"
+
+[[voice]]
+id = "uk_UA-lada-x_low"
+lang = "uk-UA"
+language = "Ukrainian"
+region = "Ukraine"
+name = "lada"
+quality = "x_low"
+speakers = 1
+bytes = 26520908
+sha256 = "7a2228f249299d19016cd6ca170bf6916f8664231bcbd9e61f447b861a039cf5"
+licence = "Apache-2.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/uk/uk_UA/lada/x_low/MODEL_CARD"
+
+[[voice]]
+id = "uk_UA-ukrainian_tts-medium"
+lang = "uk-UA"
+language = "Ukrainian"
+region = "Ukraine"
+name = "ukrainian_tts"
+quality = "medium"
+speakers = 3
+bytes = 80355083
+sha256 = "92be6ff21ebb1cbcc0c71121a6437db8d060cee5785287aaa6a19a2548f59c03"
+licence = "CC0-1.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/uk/uk_UA/ukrainian_tts/medium/MODEL_CARD"
+
+[[voice]]
+id = "vi_VN-vais1000-medium"
+lang = "vi-VN"
+language = "Vietnamese"
+region = "Vietnam"
+name = "vais1000"
+quality = "medium"
+speakers = 1
+bytes = 67154040
+sha256 = "fa1367710767d36ed5cf13b4a449e20c35ffd12791c2e47c2e64142bfa55551a"
+licence = "CC-BY-4.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/vi/vi_VN/vais1000/medium/MODEL_CARD"
+
+[[voice]]
+id = "vi_VN-vivos-x_low"
+lang = "vi-VN"
+language = "Vietnamese"
+region = "Vietnam"
+name = "vivos"
+quality = "x_low"
+speakers = 65
+bytes = 33409065
+sha256 = "bee4ce76bdf4cc82c17b451c40d6244c5e87d2e847703ab4986c3243c43f8a5d"
+licence = "CC-BY-NC-SA-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/vi/vi_VN/vivos/x_low/MODEL_CARD"
+
+[[voice]]
+id = "zh_CN-chaowen-medium"
+lang = "zh-CN"
+language = "Chinese"
+region = "China"
+name = "chaowen"
+quality = "medium"
+speakers = 1
+bytes = 60443846
+sha256 = "1b69bdcf10bb6331c7f8a7591940febeb175c6bb86caa3802d96531f8e4ad211"
+licence = "CC0-1.0"
+base = "CC-BY-4.0"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/chaowen/medium/MODEL_CARD"
+
+[[voice]]
+id = "zh_CN-xiao_ya-medium"
+lang = "zh-CN"
+language = "Chinese"
+region = "China"
+name = "xiao_ya"
+quality = "medium"
+speakers = 1
+bytes = 60462944
+sha256 = "9396a3dffbb95b037acaa18094500f58d0db9a7c4f2689554e2539717cf0db65"
+licence = "DataBaker-non-commercial"
+evidence = "https://huggingface.co/rhasspy/piper-voices/resolve/main/zh/zh_CN/xiao_ya/medium/MODEL_CARD"
+
+# Left out:
+# ar_JO-SA_dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# ar_JO-SA_miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# ar_JO-SA_miro_V2-high: not in Piper's voice list; needs a review in reviewed.toml
+# ar_JO-kareem-low: the model card's licence is not one this tool recognises
+# ar_JO-kareem-medium: the model card's licence is not one this tool recognises
+# cy_GB-gwryw_gogleddol-medium: the model card's licence is not one this tool recognises
+# de_DE-dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-eva_k-x_low: the model card's licence is not one this tool recognises
+# de_DE-glados-high: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-glados-low: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-glados-medium: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-glados_turret-high: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-glados_turret-low: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-glados_turret-medium: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-karlsson-low: the model card's licence is not one this tool recognises
+# de_DE-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# de_DE-ramona-low: the model card's licence is not one this tool recognises
+# en_GB-dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# en_GB-jenny_dioco-medium: the model card's licence is not one this tool recognises
+# en_GB-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# en_GB-southern_english_female-medium: not in Piper's voice list; needs a review in reviewed.toml
+# en_GB-southern_english_female_medium: the release gives no SHA-256
+# en_GB-southern_english_male-medium: not in Piper's voice list; needs a review in reviewed.toml
+# en_GB-sweetbbak-amy: the release gives no SHA-256
+# en_US-amy-low: the model card's licence is not one this tool recognises
+# en_US-amy-medium: the model card's licence is not one this tool recognises
+# en_US-arctic-medium: the model card's licence is not one this tool recognises
+# en_US-bryce-medium: the model card does not say what it was trained from
+# en_US-danny-low: the model card's licence is not one this tool recognises
+# en_US-glados: the release gives no SHA-256
+# en_US-glados-high: not in Piper's voice list; needs a review in reviewed.toml
+# en_US-john-medium: the model card does not say what it was trained from
+# en_US-kusal-medium: the model card's licence is not one this tool recognises
+# en_US-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# es-glados-medium: the release gives no SHA-256
+# es_ES-glados-medium: not in Piper's voice list; needs a review in reviewed.toml
+# es_MX-claude-high: the model card does not say what it was trained from
+# fa-haaniye_low: the release gives no SHA-256
+# fa_IR-ganji-medium: the model card does not say what it was trained from
+# fa_IR-ganji_adabi-medium: the model card does not say what it was trained from
+# fa_IR-gyro-medium: the model card's licence is not one this tool recognises
+# fa_en-rezahedayatfar-ibrahimwalk-medium: the release gives no SHA-256
+# fr_FR-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# fr_FR-tjiho-model1: not in Piper's voice list; needs a review in reviewed.toml
+# fr_FR-tjiho-model2: not in Piper's voice list; needs a review in reviewed.toml
+# fr_FR-tjiho-model3: not in Piper's voice list; needs a review in reviewed.toml
+# fr_FR-tom-medium: the model card does not say what it was trained from
+# hi_IN-rohan-medium: the model card's licence is not one this tool recognises
+# is_IS-bui-medium: the model card's licence is not one this tool recognises
+# is_IS-salka-medium: the model card's licence is not one this tool recognises
+# is_IS-steinn-medium: the model card's licence is not one this tool recognises
+# is_IS-ugla-medium: the model card's licence is not one this tool recognises
+# it_IT-dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# it_IT-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# it_IT-riccardo-x_low: the model card's licence is not one this tool recognises
+# ka_GE-natia-medium: the model card's licence is not one this tool recognises
+# lv_LV-aivars-medium: the model card does not say what it was trained from
+# ml_IN-arjun-medium: the model card's licence is not one this tool recognises
+# ml_IN-meera-medium: the model card's licence is not one this tool recognises
+# nl_BE-rdh-medium: the release gives no SHA-256
+# nl_BE-rdh-x_low: the release gives no SHA-256
+# nl_NL-dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# nl_NL-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# pl_PL-jarvis_wg_glos-medium: not in Piper's voice list; needs a review in reviewed.toml
+# pl_PL-justyna_wg_glos-medium: not in Piper's voice list; needs a review in reviewed.toml
+# pl_PL-meski_wg_glos-medium: not in Piper's voice list; needs a review in reviewed.toml
+# pl_PL-zenski_wg_glos-medium: not in Piper's voice list; needs a review in reviewed.toml
+# pt_BR-dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# pt_BR-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# pt_PT-dii-high: not in Piper's voice list; needs a review in reviewed.toml
+# pt_PT-miro-high: not in Piper's voice list; needs a review in reviewed.toml
+# pt_PT-tugao-medium: not in Piper's voice list; needs a review in reviewed.toml
+# ru_RU-irina-medium: the model card's licence is not one this tool recognises
+# sl_SI-artur-medium: the model card does not say what it was trained from
+# sv_SE-alma-medium: the model card does not say what it was trained from
+# sv_SE-lisa-medium: the model card's licence is not one this tool recognises
+# sw_CD-lanfrica-medium: the model card's licence is not one this tool recognises
+# tr_TR-fahrettin-medium: not in Piper's voice list; needs a review in reviewed.toml
+# tr_TR-fettah-medium: not in Piper's voice list; needs a review in reviewed.toml
+# ur_PK-fasih-medium: the model card does not say what it was trained from
+# vi_VN-25hours_single-low: the model card's licence is not one this tool recognises
+# zh_CN-huayan-medium: the release gives no SHA-256
