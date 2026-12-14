@@ -555,18 +555,7 @@ fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tu
     ctrlc::set_handler(stop).context("could not catch Ctrl-C")?;
 
     let mut display = Display::new(tuning.stats);
-    // Nothing heard (the session failed while loading): nothing to say.
-    let save = || {
-        let recent = session.recent();
-        if let Some(dir) = &tuning.save_audio
-            && !recent.is_empty()
-        {
-            match recent.save(dir) {
-                Ok(wav) => eprintln!("Saved the last {} s of audio to {}", recording::KEEP.as_secs(), wav.display()),
-                Err(e) => eprintln!("Could not save the audio: {e:#}"),
-            }
-        }
-    };
+    let save = || save_audio(tuning, &session.recent());
     for update in updates {
         match update {
             Update::Note(note) => eprintln!("Note: {note}"),
@@ -588,6 +577,19 @@ fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tu
         }
     }
     Err(anyhow!("the session ended without reporting why"))
+}
+
+/// Saves the last minute of audio, if `--save-audio` asked for it.
+/// Nothing heard (the session failed while loading): nothing to say.
+fn save_audio(tuning: &TuningArgs, recent: &recording::Recent) {
+    if let Some(dir) = &tuning.save_audio
+        && !recent.is_empty()
+    {
+        match recent.save(dir) {
+            Ok(wav) => eprintln!("Saved the last {} s of audio to {}", recording::KEEP.as_secs(), wav.display()),
+            Err(e) => eprintln!("Could not save the audio: {e:#}"),
+        }
+    }
 }
 
 /// How far speech may fall behind before what is waiting is dropped, so the
@@ -675,6 +677,7 @@ fn run_speak(
         }
     }
     display.end();
+    save_audio(tuning, &session.recent());
     drop(say);
     let _ = speaking.join();
     result
