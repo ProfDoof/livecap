@@ -5,8 +5,10 @@ mod folders;
 mod gui;
 mod models;
 mod narrow_path;
+mod playback;
 mod recording;
 mod session;
+mod speak;
 mod transcribe;
 mod transcript;
 mod translate;
@@ -26,8 +28,9 @@ use capture::{Pace, Source, SourceKind};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
-use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update};
-use translate::{Engine, Lang, Partials, Translation};
+use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
+use speak::{Speaker, Voice};
+use translate::{Engine, Lang, Languages, Partials, Translation};
 
 #[derive(Parser)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
@@ -107,6 +110,34 @@ enum CliCommand {
         device: Option<String>,
         #[command(flatten)]
         translate: TranslateArgs,
+        #[command(flatten)]
+        tuning: TuningArgs,
+    },
+    /// Speak what you say into the microphone in another language, into an
+    /// output device such as a virtual microphone (BlackHole, VB-CABLE) that a
+    /// meeting app uses as its microphone.
+    Speak {
+        /// Language to speak in, such as es.
+        #[arg(long)]
+        to: Lang,
+        /// Language you speak. Default: en.
+        #[arg(long)]
+        from: Option<Lang>,
+        /// Engine that translates. Default: the same as for captions.
+        #[arg(long, value_enum)]
+        engine: Option<Engine>,
+        /// Output device to speak into, from `livecap devices`, such as "BlackHole".
+        #[arg(long)]
+        output: String,
+        /// Microphone: part of its name, from `livecap devices`. Default: the system default.
+        #[arg(long, conflicts_with = "file")]
+        mic: Option<String>,
+        /// Speak a WAV file instead of the microphone, at normal speed: for trying it out.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Which of the voice's speakers, 0 to 9.
+        #[arg(long, default_value_t)]
+        voice: Speaker,
         #[command(flatten)]
         tuning: TuningArgs,
     },
@@ -492,6 +523,20 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
         CliCommand::Run { source, device, translate, tuning } => {
             run_session(&store, Source::new(source, device), &translate, &tuning)
         }
+        CliCommand::Speak { to, from, engine, output, mic, file, voice, tuning } => {
+            let from = from.unwrap_or_else(|| "en".parse().expect("a valid language code"));
+            let settings = TranslateSettings {
+                languages: Languages::new(from, [to])?,
+                engine: engine.unwrap_or_else(default_engine),
+                partials: Partials::Off,
+                ..TranslateSettings::default()
+            };
+            let source = match file {
+                Some(path) => Source::File { path, pace: Pace::Live },
+                None => Source::new(SourceKind::Mic, mic),
+            };
+            run_speak(&store, source, settings, &output, voice, &tuning)
+        }
         CliCommand::File { path, realtime, translate, tuning } => {
             let pace = if realtime { Pace::Live } else { Pace::Fast };
             run_session(&store, Source::File { path, pace }, &translate, &tuning)
@@ -543,6 +588,96 @@ fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tu
         }
     }
     Err(anyhow!("the session ended without reporting why"))
+}
+
+/// How far speech may fall behind before what is waiting is dropped, so the
+/// listener hears what is being said now rather than a minute ago.
+const MAX_SPEECH_BEHIND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Listens to a microphone and speaks each translated phrase into `output`
+/// until Ctrl-C is pressed.
+fn run_speak(
+    store: &ModelStore,
+    source: Source,
+    settings: TranslateSettings,
+    output: &str,
+    speaker: Speaker,
+    tuning: &TuningArgs,
+) -> Result<()> {
+    let to = settings.languages.to().first().cloned().context("no language to speak")?;
+    eprintln!("Loading models…");
+    let voice = Voice::open(&store.voice()?, &to, speaker)?;
+
+    // The output stream lives on the thread that speaks, which opens it.
+    let (say, said) = unbounded::<Text>();
+    let (opened_tx, opened) = crossbeam_channel::bounded(1);
+    let wanted = output.to_owned();
+    let stats = tuning.stats;
+    let speaking = std::thread::Builder::new().name("speak".into()).spawn(move || {
+        let output = match playback::Output::open(&wanted) {
+            Ok(output) => {
+                let _ = opened_tx.send(Ok(output.device_name.clone()));
+                output
+            }
+            Err(e) => return drop(opened_tx.send(Err(e))),
+        };
+        for text in said {
+            if output.backlog() > MAX_SPEECH_BEHIND {
+                output.clear();
+                eprintln!("Skipped speech that was more than {} s behind.", MAX_SPEECH_BEHIND.as_secs());
+            }
+            let began = std::time::Instant::now();
+            match voice.say(&text).and_then(|speech| output.play(&speech)) {
+                Ok(()) if stats => eprintln!("           (voiced in {} ms)", began.elapsed().as_millis()),
+                Ok(()) => {}
+                Err(e) => eprintln!("Could not speak {:?}: {e:#}", text.as_str()),
+            }
+        }
+        // Let the last phrase finish.
+        let until = std::time::Instant::now() + MAX_SPEECH_BEHIND;
+        while !output.backlog().is_zero() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    })?;
+    let device = opened.recv().context("the speaking thread ended")??;
+    if !["blackhole", "cable", "virtual", "loopback"].iter().any(|v| device.to_lowercase().contains(v)) {
+        eprintln!("Note: {device} does not look like a virtual microphone, so a meeting app cannot hear it.");
+    }
+
+    let (tx, updates) = unbounded();
+    let session = LiveSession::start(store.clone(), source, settings, tuning.tuning(), move |u| {
+        let _ = tx.send(u);
+    })?;
+    ctrlc::set_handler(session.stopper()).context("could not catch Ctrl-C")?;
+
+    let mut display = Display::new(tuning.stats);
+    let mut result = Err(anyhow!("the session ended without reporting why"));
+    for update in updates {
+        match update {
+            Update::Note(note) => eprintln!("Note: {note}"),
+            Update::Listening { device: mic } => eprintln!("Listening to {mic}, speaking {to} into {device}. Press Ctrl-C to stop.\n"),
+            Update::Event(event) => {
+                if let Event::Translated(Translation::Final(t)) = &event
+                    && let Ok(text) = &t.outcome
+                {
+                    let _ = say.send(text.clone());
+                }
+                display.show(&event);
+            }
+            Update::Stopped { .. } => {
+                result = Ok(());
+                break;
+            }
+            Update::Failed(e) => {
+                result = Err(anyhow!(e));
+                break;
+            }
+        }
+    }
+    display.end();
+    drop(say);
+    let _ = speaking.join();
+    result
 }
 
 /// Prints finals and their translations as permanent lines. Below them, the

@@ -196,7 +196,7 @@ where
     Ok(stream)
 }
 
-fn pick(
+pub(crate) fn pick(
     devices: impl Iterator<Item = cpal::Device>,
     default: Option<cpal::Device>,
     wanted: Option<&str>,
@@ -243,7 +243,7 @@ pub fn list_devices() -> Result<()> {
     let default_out = host.default_output_device().map(|d| d.to_string());
     let default_in = host.default_input_device().map(|d| d.to_string());
 
-    println!("Output devices (use with --source system --device NAME):");
+    println!("Output devices (use with --source system --device NAME, or speak --output NAME):");
     for d in host.output_devices()? {
         let name = d.to_string();
         let mark = if Some(&name) == default_out.as_ref() { " (default)" } else { "" };

@@ -8,7 +8,7 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use serde::Deserialize;
 
-use super::{GEMMA_DIR, GEMMA_FILE, OPUS_FILES, OpusSize, PARAKEET_DIR, SILERO_FILE};
+use super::{GEMMA_DIR, GEMMA_FILE, OPUS_FILES, OpusSize, PARAKEET_DIR, SILERO_FILE, VOICE_DIR};
 use crate::translate::Lang;
 
 /// The Hugging Face repo of Opus-MT models converted for CTranslate2, filled
@@ -27,6 +27,7 @@ const PARAKEET_FILES: &str =
     "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8";
 /// The TranslateGemma GGUF repo's commit, for the same reason.
 const GEMMA_COMMIT: &str = "41d7c8aa650b26791225ad9d0597e674e680da96";
+const SHERPA_VOICES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
 
 /// Something that is downloaded and removed as a unit.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -37,6 +38,8 @@ pub enum Model {
     Gemma,
     /// One Opus-MT translation model.
     OpusMt(OpusPair),
+    /// The voice that speaks translations (Supertonic 3, 31 languages).
+    Voice,
 }
 
 /// One Opus-MT model: a language pair in one size.
@@ -62,6 +65,7 @@ impl Model {
             Self::Speech => vec![SILERO_FILE.into(), PARAKEET_DIR.into()],
             Self::Gemma => vec![GEMMA_DIR.into()],
             Self::OpusMt(pair) => vec![pair.folder()],
+            Self::Voice => vec![VOICE_DIR.into()],
         }
     }
 }
@@ -75,6 +79,7 @@ impl fmt::Display for Model {
             Self::Speech => "speech".to_owned(),
             Self::Gemma => "translategemma".to_owned(),
             Self::OpusMt(pair) => pair.folder(),
+            Self::Voice => "voice".to_owned(),
         };
         f.pad(&name)
     }
@@ -87,13 +92,14 @@ impl FromStr for Model {
         match s {
             "speech" => return Ok(Self::Speech),
             "translategemma" => return Ok(Self::Gemma),
+            "voice" => return Ok(Self::Voice),
             _ => {}
         }
         // The longer prefix first: "opus-mt-" also starts "opus-mt-tc-big-".
         let sized = [OpusSize::Big, OpusSize::Base]
             .into_iter()
             .find_map(|size| Some((size, s.strip_prefix(size.prefix())?.strip_prefix('-')?)));
-        let invalid = || format!("{s:?} is not a model: use speech, translategemma, or a name such as opus-mt-tc-big-en-fr");
+        let invalid = || format!("{s:?} is not a model: use speech, translategemma, voice, or a name such as opus-mt-tc-big-en-fr");
         let (size, pair) = sized.ok_or_else(invalid)?;
         // Opus-MT names use plain codes, without the subtags a Lang allows.
         let [from, to] = pair.split('-').collect::<Vec<_>>()[..] else { return Err(invalid()) };
@@ -166,6 +172,8 @@ pub(super) struct Part {
 pub(super) enum Unpack {
     /// Saved at this path inside the model folder.
     File(PathBuf),
+    /// A .tar.bz2 archive, unpacked into the model folder.
+    TarBz2,
 }
 
 impl Offer {
@@ -212,6 +220,21 @@ fn parakeet(name: &str, bytes: u64, sha256: &str) -> Part {
         bytes,
         sha256: Sha256::hex(sha256),
         unpack: Unpack::File(PathBuf::from(PARAKEET_DIR).join(name)),
+    }
+}
+
+impl Offer {
+    fn voice() -> Self {
+        // int8: 13-15x faster than real time on an M5 with 3 steps.
+        Self::new(
+            Model::Voice,
+            vec![Part {
+                url: format!("{SHERPA_VOICES}/{VOICE_DIR}.tar.bz2"),
+                bytes: 128_774_318,
+                sha256: Sha256::hex("82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427"),
+                unpack: Unpack::TarBz2,
+            }],
+        )
     }
 }
 
@@ -283,7 +306,7 @@ impl RawOpus {
 impl Catalog {
     /// Only the models whose sources are fixed: speech and TranslateGemma.
     pub(super) fn fixed() -> Self {
-        Self { offers: vec![Offer::speech(), Offer::gemma()] }
+        Self { offers: vec![Offer::speech(), Offer::gemma(), Offer::voice()] }
     }
 
     /// The fixed models and the Opus-MT models in a published catalog.json.
@@ -305,7 +328,7 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// Speech first, then TranslateGemma, then Opus-MT by language pair.
+    /// Speech first, then TranslateGemma and the voice, then Opus-MT by language pair.
     pub fn offers(&self) -> &[Offer] {
         &self.offers
     }
@@ -370,7 +393,7 @@ mod tests {
 
     #[test]
     fn model_names_round_trip() {
-        for name in ["speech", "translategemma", "opus-mt-en-fr", "opus-mt-tc-big-fr-en"] {
+        for name in ["speech", "translategemma", "voice", "opus-mt-en-fr", "opus-mt-tc-big-fr-en"] {
             assert_eq!(name.parse::<Model>().unwrap().to_string(), name);
         }
         let big: Model = "opus-mt-tc-big-en-fr".parse().unwrap();
@@ -411,8 +434,8 @@ mod tests {
         );
         let catalog = Catalog::with_opus_mt(&json).unwrap();
         let names: Vec<_> = catalog.offers().iter().map(|o| o.model.to_string()).collect();
-        assert_eq!(names, ["speech", "translategemma", "opus-mt-tc-big-en-fr"]);
-        let fr = &catalog.offers()[2];
+        assert_eq!(names, ["speech", "translategemma", "voice", "opus-mt-tc-big-en-fr"]);
+        let fr = &catalog.offers()[3];
         assert_eq!(fr.bytes, 50);
         assert!(fr.parts[0].url.ends_with("/opus-mt-tc-big-en-fr/model.bin"));
     }

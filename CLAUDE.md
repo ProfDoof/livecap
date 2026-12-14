@@ -23,6 +23,7 @@ Everything runs offline once models are downloaded.
   | Branch | Contents |
   |---|---|
   | `feature/debug-recordings` | the last minute of audio, saved for debugging |
+  | `feature/speak` | Speak for me on the command line: translations spoken into a virtual microphone |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -135,6 +136,23 @@ Nothing reaches the disk unless it is saved:
 
 Each save is a `.wav` and a `.txt` with the captions and a `livecap file`
 command that replays it with the same settings.
+
+## Speaking translations (feature/speak)
+
+`livecap speak --to es --output "BlackHole"` listens to the microphone,
+translates each finished phrase and speaks it into an output device. The
+output is only ever a virtual microphone (BlackHole on macOS, VB-CABLE on
+Windows) that a meeting app uses as its microphone; for someone in the room,
+captions serve better. `--file x.wav` speaks a recording instead, for trying it.
+
+- The voice is Supertonic 3 (int8, `livecap models add voice`, 129 MB, MIT
+  code, OpenRAIL-M model), speaker 8 by default (male, chosen by ear), at 3
+  diffusion steps: 0.3 s a sentence and 13-15x real time on an M5, as clear as
+  5 steps when checked by speech recognition; 2 steps garbles it.
+- Kokoro and Piper cannot speak Spanish here: sherpa-onnx 2.0 dropped
+  espeak-ng, so they would need our own text-to-phoneme step.
+- Measured end to end into BlackHole with Apple Translation: each phrase is
+  heard about 1-1.4 s after it ends. Speech more than 10 s behind is dropped.
 
 ## Translation engines and defaults
 

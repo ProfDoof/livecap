@@ -1,0 +1,152 @@
+//! Speaking translations in a synthetic voice.
+//!
+//! A [`Voice`] is opened for one language, and only if it speaks that
+//! language, so a session can never reach a phrase it cannot say. It speaks
+//! [`Text`], which is never empty.
+
+use std::fmt;
+use std::str::FromStr;
+
+use anyhow::{Context, Result, anyhow, bail};
+use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
+
+use crate::audio::SampleRate;
+use crate::caption::Text;
+use crate::models::VoiceModel;
+use crate::translate::Lang;
+
+/// The languages Supertonic 3 speaks, by their primary language subtag.
+const LANGUAGES: [&str; 31] = [
+    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv",
+    "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
+];
+
+/// Diffusion steps per phrase. Fewer is faster: 3 was as clear as the default
+/// 5 when checked by speech recognition, at 0.3 s rather than 0.5 s a
+/// sentence; 2 was garbled.
+const STEPS: i32 = 3;
+
+/// One of the voice model's ten speakers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Speaker(u8);
+
+impl Speaker {
+    pub const COUNT: u8 = 10;
+
+    pub fn new(n: u8) -> Option<Self> {
+        (n < Self::COUNT).then_some(Self(n))
+    }
+}
+
+impl Default for Speaker {
+    /// The male Spanish voice chosen by ear.
+    fn default() -> Self {
+        Self(8)
+    }
+}
+
+impl FromStr for Speaker {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let n: u8 = s.parse().map_err(|_| format!("{s:?} is not a voice number"))?;
+        Self::new(n).ok_or_else(|| format!("voices are numbered 0 to {}", Self::COUNT - 1))
+    }
+}
+
+impl fmt::Display for Speaker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Mono audio from a [`Voice`], at the voice's own rate.
+pub struct Speech {
+    samples: Vec<f32>,
+    rate: SampleRate,
+}
+
+impl Speech {
+    pub fn samples(&self) -> &[f32] {
+        &self.samples
+    }
+
+    pub fn rate(&self) -> SampleRate {
+        self.rate
+    }
+}
+
+/// A speaker of one language.
+pub struct Voice {
+    tts: OfflineTts,
+    speaker: Speaker,
+    lang: Lang,
+}
+
+impl Voice {
+    pub fn speaks(lang: &Lang) -> bool {
+        LANGUAGES.contains(&primary(lang))
+    }
+
+    /// Loads the voice to speak `lang`, which it must know.
+    pub fn open(model: &VoiceModel, lang: &Lang, speaker: Speaker) -> Result<Self> {
+        if !Self::speaks(lang) {
+            bail!("the voice cannot speak {lang}; it speaks {}", LANGUAGES.join(", "));
+        }
+        let path = |p: std::path::PathBuf| Some(p.to_string_lossy().into_owned());
+        let mut config = OfflineTtsConfig::default();
+        let m = &mut config.model.supertonic;
+        m.duration_predictor = path(model.duration_predictor());
+        m.text_encoder = path(model.text_encoder());
+        m.vector_estimator = path(model.vector_estimator());
+        m.vocoder = path(model.vocoder());
+        m.tts_json = path(model.tts_json());
+        m.unicode_indexer = path(model.unicode_indexer());
+        m.voice_style = path(model.voice_styles());
+        config.model.num_threads = 4;
+        config.model.provider = Some("cpu".into());
+        // A translation is spoken as soon as it arrives, so it is one unit.
+        config.max_num_sentences = 1;
+        let tts = OfflineTts::create(&config).context("could not load the voice")?;
+        Ok(Self { tts, speaker, lang: lang.clone() })
+    }
+
+    pub fn say(&self, text: &Text) -> Result<Speech> {
+        let config = GenerationConfig {
+            sid: i32::from(self.speaker.0),
+            speed: 1.0,
+            num_steps: STEPS,
+            extra: Some([("lang".to_owned(), serde_json::json!(primary(&self.lang)))].into()),
+            ..Default::default()
+        };
+        let audio = self
+            .tts
+            .generate_with_config(text.as_str(), &config, None::<fn(&[f32], f32) -> bool>)
+            .ok_or_else(|| anyhow!("the voice could not say {:?}", text.as_str()))?;
+        let rate = u32::try_from(audio.sample_rate()).ok().and_then(SampleRate::new).context("the voice reported no sample rate")?;
+        Ok(Speech { samples: audio.samples().to_vec(), rate })
+    }
+}
+
+fn primary(lang: &Lang) -> &str {
+    lang.as_str().split('-').next().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaks_by_primary_language() {
+        for (code, speaks) in [("es", true), ("es-MX", true), ("pt-BR", true), ("ga", false), ("zh", false)] {
+            assert_eq!(Voice::speaks(&code.parse().unwrap()), speaks, "{code}");
+        }
+    }
+
+    #[test]
+    fn speakers_are_numbered_from_0_to_9() {
+        assert_eq!("8".parse::<Speaker>(), Ok(Speaker(8)));
+        assert!("10".parse::<Speaker>().is_err());
+        assert!("-1".parse::<Speaker>().is_err());
+    }
+}
