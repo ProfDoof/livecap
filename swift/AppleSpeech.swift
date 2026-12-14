@@ -36,6 +36,8 @@ private final class Collected: @unchecked Sendable {
     private var samples: [Float] = []
     private var rate: Double = 0
     private var finished = false
+    /// Signalled once, when the last buffer has arrived.
+    let done = DispatchSemaphore(value: 0)
 
     func add(_ buffer: AVAudioPCMBuffer) {
         let n = Int(buffer.frameLength)
@@ -60,6 +62,7 @@ private final class Collected: @unchecked Sendable {
         lock.lock()
         finished = true
         lock.unlock()
+        done.signal()
     }
 
     var isFinished: Bool {
@@ -101,10 +104,9 @@ public func livecapVoiceSay(
             collected.finish()
         }
     }
-    let deadline = Date().addingTimeInterval(30)
-    while !collected.isFinished && Date() < deadline {
-        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
-    }
+    // The synthesizer delivers buffers on its own queue, not this thread's
+    // run loop (which has no sources here, so running it would only spin).
+    _ = collected.done.wait(timeout: .now() + 30)
     let (samples, sampleRate) = collected.take()
     guard collected.isFinished, !samples.isEmpty, sampleRate > 0 else { return nil }
     let out = UnsafeMutablePointer<Float>.allocate(capacity: samples.count)

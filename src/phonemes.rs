@@ -70,17 +70,19 @@ impl Phonemizer {
         let mut espeak = ESPEAK.lock().unwrap_or_else(|e| e.into_inner());
         let ready = espeak.as_ref().is_some_and(|(data, _)| data == &self.data);
         if !ready {
-            *espeak = None;
             // espeak-ng takes a narrow string: on Windows, in the ANSI code
             // page. Given a folder it cannot open, it quietly falls back to the
             // folder it was built with.
             let data = narrow_safe(&self.data);
             let data = CString::new(data.to_string_lossy().as_bytes()).context("the voice folder's name holds a NUL")?;
+            // Set up for another voice's data: shut that down first, but only
+            // then, as shutting down what was never started is not safe.
+            if espeak.take().is_some() {
+                // SAFETY: the lock is held, and espeak-ng was initialized.
+                unsafe { sys::espeak_Terminate() };
+            }
             // SAFETY: the lock is held, and `data` outlives the call.
-            let rate = unsafe {
-                sys::espeak_Terminate();
-                sys::espeak_Initialize(sys::espeak_AUDIO_OUTPUT_AUDIO_OUTPUT_SYNCHRONOUS, 0, data.as_ptr(), 0)
-            };
+            let rate = unsafe { sys::espeak_Initialize(sys::espeak_AUDIO_OUTPUT_AUDIO_OUTPUT_SYNCHRONOUS, 0, data.as_ptr(), 0) };
             if rate <= 0 {
                 bail!("espeak-ng could not start with the data in {}", self.data.display());
             }
