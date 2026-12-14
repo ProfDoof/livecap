@@ -156,6 +156,12 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   voices were trained with. Each voice download carries its own
   espeak-ng-data; espeak-ng keeps global state, so `phonemes.rs` holds one
   lock.
+- On macOS, the system's voices too (`apple:Carlos (Enhanced)`, listed by
+  `livecap voices`), through swift/AppleSpeech.swift. AVSpeechSynthesizer
+  writes into memory while the calling worker thread runs its run loop. Carlos
+  (es-CO) is the default on macOS, davefx elsewhere. macOS's licence allows
+  its voices only "for your personal, non-commercial use", so they sit behind
+  the same `NonCommercialUse` as non-commercial Piper voices.
 - **Voice licences, in the types.** `data/piper-voices.toml` lists the voices
   livecap offers. `cargo run --manifest-path tools/voice-catalog/Cargo.toml`
   rewrites it from the sherpa-onnx release (sizes, SHA-256) and each voice's

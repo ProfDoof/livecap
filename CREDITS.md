@@ -37,4 +37,6 @@ to you when you use it.
 
 | [Piper voices](https://huggingface.co/rhasspy/piper-voices), for speaking translations | Each voice's maker, through the Open Home Foundation's Piper project; converted by k2-fsa | Each voice's own, listed with it in data/piper-voices.toml, with where it was read |
 
-Apple Translation, used on macOS, is part of the operating system.
+Apple Translation and the macOS voices are part of the operating system.
+macOS's licence allows its voices only for personal, non-commercial use, so
+livecap offers them only to people who say that is how they use it.

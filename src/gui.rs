@@ -394,6 +394,8 @@ struct App {
     /// Microphones and output devices, for speaking; virtual microphones first.
     mics: Vec<String>,
     outputs: Vec<String>,
+    /// The macOS voices, looked up with the devices.
+    system_voices: Vec<VoiceChoice>,
     /// Messages from work done off the main thread, such as a voice preview.
     notes: (Sender<String>, Receiver<String>),
     /// A voice preview is playing.
@@ -478,6 +480,7 @@ impl App {
             devices: Vec::new(),
             mics: Vec::new(),
             outputs: Vec::new(),
+            system_voices: Vec::new(),
             notes: unbounded(),
             previewing: Arc::default(),
             active: None,
@@ -502,6 +505,13 @@ impl App {
     }
 
     fn refresh_devices(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.system_voices = speak::apple::installed()
+                .into_iter()
+                .map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang })
+                .collect();
+        }
         match capture::device_names(self.form.source) {
             Ok(names) => self.devices = names,
             Err(e) => self.messages.push(format!("Could not list devices: {e:#}")),
@@ -583,9 +593,10 @@ impl App {
         Ok((Running::Captions(session), languages))
     }
 
-    /// Whether a voice is installed, which "Speak for me" needs.
+    /// Whether a voice is installed (a downloaded one, or on the Mac its own),
+    /// which "Speak for me" needs.
     fn can_speak(&self) -> bool {
-        self.models.has_voice()
+        self.models.has_voice() || !self.system_voices.is_empty()
     }
 
     fn start_speaking(&self, out: impl Fn(Update) + Send + Sync + 'static) -> Result<(Running, Vec<Lang>)> {
@@ -608,7 +619,7 @@ impl App {
             source,
             translate,
             Tuning::default(),
-            speak.voice,
+            speak.voice.clone(),
             self.permit(),
             crate::speak::VOICE_THREADS,
             &output,
@@ -625,12 +636,12 @@ impl App {
         self.form.non_commercial.then(NonCommercialUse::agreed_by_user)
     }
 
-    /// The voices that can speak `to`: Supertonic's speakers if it is
-    /// installed, then the installed Piper voices for that language.
+    /// The voices that can speak `to`: the system's (on macOS), Supertonic's
+    /// speakers if it is installed, then the installed Piper voices.
     fn voices_for(&self, to: Option<&Lang>) -> Vec<VoiceChoice> {
         let Some(to) = to else { return Vec::new() };
         let installed = self.models.installed();
-        let mut voices: Vec<VoiceChoice> = Vec::new();
+        let mut voices: Vec<VoiceChoice> = self.system_voices.clone();
         if installed.contains(&Model::Supertonic) {
             voices.extend(Speaker::all().map(VoiceChoice::Supertonic));
         }
@@ -652,7 +663,7 @@ impl App {
             Ok(lang) => lang,
             Err(e) => return drop(self.notes.0.send(format!("{e:#}"))),
         };
-        let (store, voice, notes, previewing) = (self.store.clone(), speak.voice, self.notes.0.clone(), self.previewing.clone());
+        let (store, voice, notes, previewing) = (self.store.clone(), speak.voice.clone(), self.notes.0.clone(), self.previewing.clone());
         let permit = self.permit();
         previewing.store(true, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
@@ -981,11 +992,11 @@ impl App {
                 };
                 let voice = egui::ComboBox::from_id_salt("voice").selected_text(label(&speak.voice)).width(240.0).show_ui(ui, |ui| {
                     if voices.is_empty() {
-                        ui.label("No voice for this language is installed; see Models below.");
+                        ui.label("No voice for this language is installed; see Models below, or add a macOS voice in System Settings > Accessibility > Spoken Content.");
                     }
                     for v in &voices {
                         let usable = allowed || v.terms() != Terms::NonCommercial;
-                        ui.add_enabled_ui(usable, |ui| ui.selectable_value(&mut speak.voice, *v, label(v)))
+                        ui.add_enabled_ui(usable, |ui| ui.selectable_value(&mut speak.voice, v.clone(), label(v)))
                             .response
                             .on_disabled_hover_text("Licensed only for non-commercial use: allow non-commercial voices below");
                     }

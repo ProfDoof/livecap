@@ -106,6 +106,12 @@ enum CliCommand {
     Models(ModelsCommand),
     /// List audio devices.
     Devices,
+    /// List the voices that can speak now, for `speak --voice`.
+    Voices {
+        /// Only voices for this language.
+        #[arg(long)]
+        lang: Option<Lang>,
+    },
     /// Caption live audio.
     Run {
         /// What to listen to.
@@ -552,6 +558,17 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
     match command {
         CliCommand::Models(command) => manage_models(&store, command),
         CliCommand::Devices => capture::list_devices(),
+        CliCommand::Voices { lang } => {
+            let voices = speak::installed_voices(&store);
+            let shown: Vec<_> = voices.iter().filter(|v| lang.as_ref().is_none_or(|l| v.speaks(l))).collect();
+            if shown.is_empty() {
+                println!("No voices; add one with `livecap models add` (see `livecap models list --lang es`).");
+            }
+            for v in shown {
+                println!("  {:<52} {} [{}]", v.to_string(), v.describe(), v.terms());
+            }
+            Ok(())
+        }
         CliCommand::Run { source, device, translate, tuning } => {
             run_session(&store, Source::new(source, device), &translate, &tuning)
         }

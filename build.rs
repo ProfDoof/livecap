@@ -31,7 +31,7 @@ fn embed_manifest() {
 /// the Swift code checks at run time.
 const MACOS_MIN: &str = "15.0";
 
-const SWIFT_FILES: &[&str] = &["swift/AppleTranslation.swift", "swift/Window.swift"];
+const SWIFT_FILES: &[&str] = &["swift/AppleTranslation.swift", "swift/AppleSpeech.swift", "swift/Window.swift"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -137,6 +137,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=LivecapApple");
     println!("cargo:rustc-link-lib=framework=Translation");
     println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=AVFoundation");
     println!("cargo:rustc-link-lib=framework=AppKit");
 
     // The Swift runtime: the OS copy in /usr/lib/swift, plus the toolchain's

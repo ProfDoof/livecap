@@ -4,9 +4,13 @@
 //! language, so a session can never reach a phrase it cannot say. It speaks
 //! [`Text`], which is never empty.
 //!
-//! The voices are Supertonic 3 (31 languages, ten speakers) and Piper voices
-//! (one language each), which take espeak-ng's pronunciation. A Piper voice
-//! licensed only for non-commercial use opens only with a [`NonCommercialUse`].
+//! The voices are Supertonic 3 (31 languages, ten speakers), Piper voices
+//! (one language each), which take espeak-ng's pronunciation, and on macOS
+//! the system's own voices. A Piper voice licensed only for non-commercial
+//! use opens only with a [`NonCommercialUse`].
+
+#[cfg(target_os = "macos")]
+pub mod apple;
 
 use std::fmt;
 use std::str::FromStr;
@@ -116,16 +120,29 @@ impl Speech {
 }
 
 /// Which voice speaks, as chosen and saved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VoiceChoice {
     Supertonic(Speaker),
     /// A Piper voice, and which of its speakers (most have one, numbered 0).
     Piper { voice: PiperId, speaker: u32 },
+    /// A macOS voice, by its identifier, with its name and language as macOS
+    /// gave them.
+    Apple { id: String, name: String, lang: String },
 }
 
+/// The Spanish voices chosen by ear: Apple's Carlos (Colombia) on macOS, and
+/// elsewhere davefx (Spain), the clearest Piper voice for any use.
 impl Default for VoiceChoice {
     fn default() -> Self {
-        Self::Supertonic(Speaker::default())
+        if cfg!(target_os = "macos") {
+            Self::Apple {
+                id: "com.apple.voice.enhanced.es-CO.Carlos".into(),
+                name: "Carlos (Enhanced)".into(),
+                lang: "es-CO".into(),
+            }
+        } else {
+            Self::Piper { voice: PiperEntry::find("es_ES-davefx-medium").expect("davefx is listed").id(), speaker: 0 }
+        }
     }
 }
 
@@ -135,6 +152,7 @@ impl VoiceChoice {
         match self {
             Self::Supertonic(_) => LANGUAGES.contains(&primary(lang)),
             Self::Piper { voice, .. } => same_language(voice.entry().info().lang, lang),
+            Self::Apple { lang: own, .. } => same_language(own, lang),
         }
     }
 
@@ -143,6 +161,9 @@ impl VoiceChoice {
         match self {
             Self::Supertonic(_) => Terms::WithRules,
             Self::Piper { voice, .. } => voice.entry().terms(),
+            // macOS's licence allows its voices only for personal,
+            // non-commercial use.
+            Self::Apple { .. } => Terms::NonCommercial,
         }
     }
 
@@ -155,12 +176,14 @@ impl VoiceChoice {
                 let who = if v.speakers > 1 { format!(" speaker {speaker}") } else { String::new() };
                 format!("{}{who} ({}, {})", v.name, v.region, v.quality.name())
             }
+            Self::Apple { name, lang, .. } => format!("{name} ({lang}, macOS)"),
         }
     }
 }
 
-/// `supertonic:8`, `piper:es_ES-davefx-medium`, or `piper:es_ES-sharvard-medium:1`
-/// for a voice with several speakers.
+/// `supertonic:8`, `piper:es_ES-davefx-medium`, `piper:es_ES-sharvard-medium:1`
+/// for a voice with several speakers, or on macOS `apple:` and a voice's
+/// identifier or name, such as `apple:Carlos (Enhanced)`.
 impl FromStr for VoiceChoice {
     type Err = String;
 
@@ -168,8 +191,11 @@ impl FromStr for VoiceChoice {
         if let Some(n) = s.strip_prefix("supertonic:") {
             return n.parse().map(Self::Supertonic);
         }
+        if let Some(wanted) = s.strip_prefix("apple:") {
+            return apple_voice(wanted);
+        }
         let Some(rest) = s.strip_prefix("piper:") else {
-            return Err(format!("{s:?} is not a voice: use supertonic:N or piper:VOICE (see `livecap models list`)"));
+            return Err(format!("{s:?} is not a voice: use supertonic:N, piper:VOICE or apple:NAME (see `livecap voices`)"));
         };
         let (id, speaker) = match rest.rsplit_once(':') {
             Some((id, n)) => (id, n.parse::<u32>().map_err(|_| format!("{n:?} is not a speaker number"))?),
@@ -184,12 +210,45 @@ impl FromStr for VoiceChoice {
     }
 }
 
+/// An installed macOS voice, by identifier or by name.
+#[cfg(target_os = "macos")]
+fn apple_voice(wanted: &str) -> Result<VoiceChoice, String> {
+    let voices = apple::installed();
+    let found = voices.iter().find(|v| v.id == wanted).or_else(|| voices.iter().find(|v| v.name.eq_ignore_ascii_case(wanted)));
+    let v = found.ok_or_else(|| format!("no macOS voice is called {wanted:?}; see `livecap voices`"))?;
+    Ok(VoiceChoice::Apple { id: v.id.clone(), name: v.name.clone(), lang: v.lang.clone() })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn apple_voice(_: &str) -> Result<VoiceChoice, String> {
+    Err("Apple voices are only on macOS".into())
+}
+
+/// Every voice that can speak now: Supertonic's speakers if it is installed,
+/// the installed Piper voices, and on macOS the system's voices.
+pub fn installed_voices(store: &ModelStore) -> Vec<VoiceChoice> {
+    let mut voices = Vec::new();
+    #[cfg(target_os = "macos")]
+    voices.extend(apple::installed().into_iter().map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang }));
+    for model in store.installed_models() {
+        match model {
+            crate::models::Model::Supertonic => voices.extend(Speaker::all().map(VoiceChoice::Supertonic)),
+            crate::models::Model::Piper(id) => {
+                voices.extend((0..id.entry().info().speakers).map(|speaker| VoiceChoice::Piper { voice: id, speaker }))
+            }
+            _ => {}
+        }
+    }
+    voices
+}
+
 impl fmt::Display for VoiceChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Supertonic(s) => write!(f, "supertonic:{s}"),
             Self::Piper { voice, speaker: 0 } => write!(f, "piper:{}", voice.as_str()),
             Self::Piper { voice, speaker } => write!(f, "piper:{}:{speaker}", voice.as_str()),
+            Self::Apple { id, .. } => write!(f, "apple:{id}"),
         }
     }
 }
@@ -215,13 +274,16 @@ struct PiperInference {
 
 /// A speaker of one language.
 pub struct Voice {
-    tts: OfflineTts,
+    /// The synthesizer, for the voices sherpa-onnx runs.
+    tts: Option<OfflineTts>,
     engine: Engine,
 }
 
 enum Engine {
     Supertonic { speaker: Speaker, lang: Lang },
     Piper { phonemizer: Phonemizer, speaker: u32 },
+    #[cfg(target_os = "macos")]
+    Apple(apple::AppleSpeaker),
 }
 
 impl Voice {
@@ -239,6 +301,18 @@ impl Voice {
         }
         match choice {
             VoiceChoice::Supertonic(speaker) => Self::supertonic(&store.supertonic()?, lang, speaker, threads),
+            #[cfg(target_os = "macos")]
+            VoiceChoice::Apple { id, name, .. } => {
+                let permit = permit.ok_or_else(|| {
+                    anyhow!(
+                        "macOS allows its voices, such as {name}, only for personal, non-commercial use; if that is how you use \
+                         livecap, allow non-commercial voices in Settings, or add --non-commercial"
+                    )
+                })?;
+                Ok(Self { engine: Engine::Apple(apple::AppleSpeaker::open(&id, &permit)?), tts: None })
+            }
+            #[cfg(not(target_os = "macos"))]
+            VoiceChoice::Apple { .. } => bail!("Apple voices are only on macOS"),
             VoiceChoice::Piper { voice, speaker } => match voice.entry() {
                 PiperEntry::AnyUse(v) => Self::piper(store, v, &(), speaker, threads),
                 PiperEntry::WithRules(v) => Self::piper(store, v, &(), speaker, threads),
@@ -267,7 +341,7 @@ impl Voice {
         m.unicode_indexer = path(model.unicode_indexer());
         m.voice_style = path(model.voice_styles());
         let tts = create(config, threads).context("could not load the Supertonic voice")?;
-        Ok(Self { tts, engine: Engine::Supertonic { speaker, lang: lang.clone() } })
+        Ok(Self { tts: Some(tts), engine: Engine::Supertonic { speaker, lang: lang.clone() } })
     }
 
     /// A Piper voice under the terms `P`, which only opens with what those
@@ -299,12 +373,19 @@ impl Voice {
         let data = model.espeak_data();
         let folder = data.parent().context("the voice has no folder")?;
         let phonemizer = Phonemizer::new(folder, &settings.espeak.voice)?;
-        Ok(Self { tts, engine: Engine::Piper { phonemizer, speaker } })
+        Ok(Self { tts: Some(tts), engine: Engine::Piper { phonemizer, speaker } })
     }
 
     /// Says `text` at `speed` (1 is normal; see [`catch_up_speed`]).
     pub fn say(&self, text: &Text, speed: f32) -> Result<Speech> {
         let config = match &self.engine {
+            // The macOS voices are not sped up to catch up, only skipped.
+            #[cfg(target_os = "macos")]
+            Engine::Apple(speaker) => {
+                let (samples, rate) = speaker.say(text.as_str())?;
+                let rate = SampleRate::new(rate.round() as u32).context("the voice reported no sample rate")?;
+                return Ok(Speech { samples, rate });
+            }
             Engine::Supertonic { speaker, lang } => GenerationConfig {
                 sid: i32::from(speaker.0),
                 speed,
@@ -322,8 +403,8 @@ impl Voice {
                 }
             }
         };
-        let audio = self
-            .tts
+        let tts = self.tts.as_ref().context("the voice has no synthesizer")?;
+        let audio = tts
             .generate_with_config(text.as_str(), &config, None::<fn(&[f32], f32) -> bool>)
             .ok_or_else(|| anyhow!("the voice could not say {:?}", text.as_str()))?;
         let rate = u32::try_from(audio.sample_rate()).ok().and_then(SampleRate::new).context("the voice reported no sample rate")?;
@@ -570,7 +651,7 @@ mod tests {
 
     #[test]
     fn speaks_by_primary_language() {
-        let supertonic = VoiceChoice::default();
+        let supertonic = VoiceChoice::Supertonic(Speaker::default());
         for (code, speaks) in [("es", true), ("es-MX", true), ("pt-BR", true), ("ga", false), ("zh", false)] {
             assert_eq!(supertonic.speaks(&code.parse().unwrap()), speaks, "{code}");
         }
