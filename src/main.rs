@@ -642,7 +642,8 @@ fn run_speak(
         }
     })?;
     let device = opened.recv().context("the speaking thread ended")??;
-    if !["blackhole", "cable", "virtual", "loopback"].iter().any(|v| device.to_lowercase().contains(v)) {
+    // Voicemeeter's inputs reach meeting apps as its "Voicemeeter Out" microphones.
+    if !["blackhole", "cable", "virtual", "loopback", "voicemeeter"].iter().any(|v| device.to_lowercase().contains(v)) {
         eprintln!("Note: {device} does not look like a virtual microphone, so a meeting app cannot hear it.");
     }
 
