@@ -230,12 +230,16 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
                 let offer = catalog
                     .find(model)
                     .ok_or_else(|| anyhow!("{model} cannot be downloaded; see `livecap models list`"))?;
-                let mut last = None;
+                // Redrawn when the percentage changes, and each second for the speed.
+                let mut last: Option<(u64, std::time::Instant)> = None;
                 let installed = store.install(offer, &cancel, &mut |p| {
                     let pct = p.done * 100 / p.total.max(1);
-                    if last != Some(pct) {
-                        last = Some(pct);
-                        eprint!("\r{model}: {pct}% of {}", mb(p.total));
+                    let due = last.is_none_or(|(shown, at)| shown != pct || at.elapsed().as_secs() >= 1);
+                    if due {
+                        last = Some((pct, std::time::Instant::now()));
+                        let pace = p.pace().map(|pace| format!(", {pace}")).unwrap_or_default();
+                        // Spaces cover the end of a longer line drawn before.
+                        eprint!("\r{model}: {pct}% of {}{pace}          ", mb(p.total));
                     }
                 });
                 if let Err(e) = installed {
@@ -245,7 +249,7 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
                     }
                     return Err(e);
                 }
-                eprintln!("\r{model}: installed ({})      ", mb(offer.bytes));
+                eprintln!("\r{model}: installed ({}){:30}", mb(offer.bytes), "");
             }
             Ok(())
         }

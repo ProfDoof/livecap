@@ -12,8 +12,9 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use sha2::Digest;
@@ -27,11 +28,85 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 /// Requests in a row that may deliver nothing before the download gives up.
 const MAX_FRUITLESS: u32 = 5;
 
+/// How far back the download speed is measured. Long enough to smooth out
+/// bursts, short enough to follow a connection that speeds up or slows down.
+const SPEED_WINDOW: Duration = Duration::from_secs(5);
+/// How much must have been measured before a speed is given at all.
+const SPEED_MIN_SPAN: Duration = Duration::from_secs(2);
+
 /// How far an install has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub done: u64,
     pub total: u64,
+    /// Bytes a second over the last few seconds, counting only what came over
+    /// the network (not a resumed download's earlier part, which is re-read
+    /// from disk). `None` until there is enough to measure.
+    pub speed: Option<u64>,
+}
+
+impl Progress {
+    /// About how long the rest will take at the current speed.
+    pub fn left(&self) -> Option<Duration> {
+        let speed = self.speed.filter(|&s| s > 0)?;
+        Some(Duration::from_secs(self.total.saturating_sub(self.done).div_ceil(speed)))
+    }
+
+    /// The speed and time left, such as "23 MB/s, 4 min left", once known.
+    pub fn pace(&self) -> Option<String> {
+        let speed = self.speed?;
+        let rate = if speed >= 10_000_000 {
+            format!("{} MB/s", speed / 1_000_000)
+        } else if speed >= 1_000_000 {
+            format!("{:.1} MB/s", speed as f64 / 1e6)
+        } else {
+            format!("{} kB/s", speed / 1_000)
+        };
+        Some(match self.left() {
+            Some(left) => format!("{rate}, {} left", duration(left)),
+            None => rate,
+        })
+    }
+}
+
+/// A time left, rounded up to what is worth saying: "40 s", "4 min", "1 h 5 min".
+fn duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs < 60 {
+        format!("{} s", secs.max(1))
+    } else if secs < 3600 {
+        format!("{} min", secs.div_ceil(60))
+    } else {
+        let mins = secs.div_ceil(60);
+        format!("{} h {} min", mins / 60, mins % 60)
+    }
+}
+
+/// Measures speed over the last [`SPEED_WINDOW`], from the running count of
+/// bytes received over the network.
+#[derive(Default)]
+struct Speedometer {
+    /// When each count was reached, oldest first. One sample from before the
+    /// window is kept, so a slow download still spans the whole window.
+    samples: VecDeque<(Instant, u64)>,
+}
+
+impl Speedometer {
+    fn add(&mut self, at: Instant, fetched: u64) {
+        if self.samples.back().is_some_and(|&(_, n)| n == fetched) {
+            return;
+        }
+        self.samples.push_back((at, fetched));
+        while self.samples.get(1).is_some_and(|&(t, _)| at.duration_since(t) >= SPEED_WINDOW) {
+            self.samples.pop_front();
+        }
+    }
+
+    fn speed(&self) -> Option<u64> {
+        let (&(start, from), &(end, to)) = (self.samples.front()?, self.samples.back()?);
+        let span = end.duration_since(start);
+        (span >= SPEED_MIN_SPAN).then(|| ((to - from) as f64 / span.as_secs_f64()) as u64)
+    }
 }
 
 /// The error an install returns when it was cancelled.
@@ -56,12 +131,19 @@ pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress:
     fs::create_dir_all(&staging).with_context(|| format!("could not create {}", staging.display()))?;
     let agent = agent();
     let mut before = 0;
+    let mut speedometer = Speedometer::default();
+    let mut fetched_before = 0;
     for part in &offer.parts {
-        let mut report = |n: u64| progress(Progress { done: before + n, total: offer.bytes });
-        let meter = Meter { sha: sha2::Sha256::new(), read: 0, cancel, report: &mut report };
-        let fetched = match &part.unpack {
-            Unpack::File(path) => fetch_file(&agent, part, &staging.join(path), meter),
+        let mut report = |read: u64, fetched: u64| {
+            speedometer.add(Instant::now(), fetched_before + fetched);
+            progress(Progress { done: before + read, total: offer.bytes, speed: speedometer.speed() })
         };
+        let mut meter = Meter { sha: sha2::Sha256::new(), read: 0, fetched: 0, cancel, report: &mut report };
+        let fetched = match &part.unpack {
+            Unpack::File(path) => fetch_file(&agent, part, &staging.join(path), &mut meter),
+        };
+        let got = meter.fetched;
+        fetched_before += got;
         if cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
@@ -110,14 +192,24 @@ pub(super) fn text(url: &str) -> Result<String> {
 /// progress about once a megabyte, and stops reading when cancelled.
 struct Meter<'a> {
     sha: sha2::Sha256,
+    /// Bytes of the part read so far, from disk or the network.
     read: u64,
+    /// Bytes received over the network, never reset: for the speed.
+    fetched: u64,
     cancel: &'a AtomicBool,
-    report: &'a mut dyn FnMut(u64),
+    /// Called with `read` and `fetched`.
+    report: &'a mut dyn FnMut(u64, u64),
 }
 
 impl<'a> Meter<'a> {
+    /// Reads what an earlier attempt left on disk.
     fn reading<'m, R: Read>(&'m mut self, inner: R) -> Metered<'m, 'a, R> {
-        Metered { inner, meter: self }
+        Metered { inner, meter: self, network: false }
+    }
+
+    /// Reads a response body.
+    fn receiving<'m, R: Read>(&'m mut self, inner: R) -> Metered<'m, 'a, R> {
+        Metered { inner, meter: self, network: true }
     }
 
     fn restart(&mut self) {
@@ -141,6 +233,7 @@ impl<'a> Meter<'a> {
 struct Metered<'m, 'a, R> {
     inner: R,
     meter: &'m mut Meter<'a>,
+    network: bool,
 }
 
 impl<R: Read> Read for Metered<'_, '_, R> {
@@ -153,15 +246,18 @@ impl<R: Read> Read for Metered<'_, '_, R> {
         m.sha.update(&buf[..n]);
         let before = m.read;
         m.read += n as u64;
+        if self.network {
+            m.fetched += n as u64;
+        }
         if m.read >> 20 != before >> 20 || n == 0 {
-            (m.report)(m.read);
+            (m.report)(m.read, m.fetched);
         }
         Ok(n)
     }
 }
 
 /// Downloads one file to `dest`, continuing what an earlier attempt left.
-fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, mut meter: Meter) -> Result<()> {
+fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, meter: &mut Meter) -> Result<()> {
     if let Some(dir) = dest.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -185,7 +281,7 @@ fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, mut meter: Meter) -
     let mut fruitless = 0;
     while meter.read < part.bytes {
         let before = meter.read;
-        let attempt = fetch_from(agent, part, &mut file, &mut meter, &mut buf);
+        let attempt = fetch_from(agent, part, &mut file, meter, &mut buf);
         if meter.cancel.load(Ordering::Relaxed) {
             return Err(Cancelled.into());
         }
@@ -230,10 +326,52 @@ fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Met
     }
     let mut body = response.into_body().into_reader();
     loop {
-        let n = meter.reading(&mut body).read(buf).map_err(|e| Stop::Retry(e.into()))?;
+        let n = meter.receiving(&mut body).read(buf).map_err(|e| Stop::Retry(e.into()))?;
         if n == 0 {
             return Ok(());
         }
         file.write_all(&buf[..n]).map_err(|e| Stop::Fatal(anyhow::Error::from(e).context("could not save the download")))?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_needs_two_seconds_and_follows_the_last_five() {
+        let start = Instant::now();
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut speedometer = Speedometer::default();
+        speedometer.add(at(0), 0);
+        speedometer.add(at(1), 10_000_000);
+        assert_eq!(speedometer.speed(), None);
+        speedometer.add(at(2), 20_000_000);
+        assert_eq!(speedometer.speed(), Some(10_000_000));
+        // Then it slows to 1 MB/s; after the window only the slow part counts.
+        for secs in 3..=12 {
+            speedometer.add(at(secs), 20_000_000 + (secs - 2) * 1_000_000);
+        }
+        assert_eq!(speedometer.speed(), Some(1_000_000));
+    }
+
+    #[test]
+    fn a_slow_download_still_spans_the_window() {
+        // One report a megabyte, at 100 kB/s: ten seconds apart.
+        let start = Instant::now();
+        let mut speedometer = Speedometer::default();
+        speedometer.add(start, 0);
+        speedometer.add(start + Duration::from_secs(10), 1_000_000);
+        assert_eq!(speedometer.speed(), Some(100_000));
+    }
+
+    #[test]
+    fn pace_reads_naturally() {
+        let p = |done, total, speed| Progress { done, total, speed };
+        assert_eq!(p(0, 100, None).pace(), None);
+        assert_eq!(p(0, 8_400_000_000, Some(23_000_000)).pace().as_deref(), Some("23 MB/s, 7 min left"));
+        assert_eq!(p(0, 9_000_000, Some(2_500_000)).pace().as_deref(), Some("2.5 MB/s, 4 s left"));
+        assert_eq!(p(0, 2_000_000_000, Some(400_000)).pace().as_deref(), Some("400 kB/s, 1 h 24 min left"));
+        assert_eq!(p(0, 100, Some(0)).pace().as_deref(), Some("0 kB/s"));
     }
 }
