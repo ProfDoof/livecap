@@ -138,6 +138,10 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   (CIEMPIESS) with steady noise, English captions fell from 15 to 2 with the
   same word error rate. Noise removal before recognition (GTCRN, DPDFNet) made
   word error worse in every noisy test, so it is not used.
+- **Non-ASCII paths on Windows:** SentencePiece and CTranslate2 open files by
+  narrow string in the ANSI code page, so Opus-MT failed in a models folder
+  whose name is outside it (tested with Cyrillic, code page 1252). Opus-MT
+  gets the 8.3 short path instead. sherpa-onnx and llama.cpp were fine.
 - **TranslateGemma:** the llama.cpp model must be freed before exit. A leaked
   model aborts during Metal cleanup (GGML_ASSERT rsets).
 - **macOS window, in the GUI layer:**

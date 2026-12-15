@@ -11,6 +11,7 @@ use ct2rs::{ComputeType, Config, TranslationOptions};
 use super::{Lang, Translator};
 use crate::caption::Text;
 use crate::models::OpusMtModel;
+use crate::narrow_path::narrow_safe;
 
 /// For a model that writes several languages or scripts, the vocabulary token
 /// that picks one, by target language code. tools/publish_opus_mt.py keeps a
@@ -68,7 +69,7 @@ fn target_token(model: &OpusMtModel, to: &Lang) -> Result<Option<String>> {
 impl OpusMt {
     /// Loads a model. Taking [`OpusMtModel`] means its files are known to exist.
     pub fn open(model: &OpusMtModel, to: &Lang, threads: NonZeroU16) -> Result<Self> {
-        let pieces = SentencePiece::from_file(model.source_spm(), model.target_spm())
+        let pieces = SentencePiece::from_file(narrow_safe(&model.source_spm()), narrow_safe(&model.target_spm()))
             .context("could not load the Opus-MT tokenizer")?;
         let tokenizer = Steered { pieces, target: target_token(model, to)? };
         let config = Config {
@@ -76,7 +77,7 @@ impl OpusMt {
             num_threads_per_replica: usize::from(threads.get()),
             ..Config::default()
         };
-        let translator = ct2rs::Translator::with_tokenizer(model.dir(), tokenizer, &config)
+        let translator = ct2rs::Translator::with_tokenizer(narrow_safe(model.dir()), tokenizer, &config)
             .with_context(|| format!("could not load {}", model.dir().display()))?;
         let options = TranslationOptions {
             // Greedy search: about twice as fast as a beam, nearly as good for one sentence.

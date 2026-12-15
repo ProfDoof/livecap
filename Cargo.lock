@@ -1221,6 +1221,7 @@ dependencies = [
  "sha2",
  "sherpa-onnx",
  "ureq 3.6.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

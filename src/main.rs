@@ -2,6 +2,7 @@ mod audio;
 mod capture;
 mod caption;
 mod models;
+mod narrow_path;
 mod transcribe;
 mod translate;
 
