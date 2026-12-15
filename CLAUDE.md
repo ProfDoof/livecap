@@ -145,7 +145,7 @@ output is only ever a virtual microphone (BlackHole on macOS, VB-CABLE on
 Windows) that a meeting app uses as its microphone; for someone in the room,
 captions serve better. `--file x.wav` speaks a recording instead, for trying it.
 
-- The voice is Supertonic 3 (int8, `livecap models add voice`, 129 MB, MIT
+- The voice is Supertonic 3 (int8, `livecap models add voice`, 146 MB, MIT
   code, OpenRAIL-M model), speaker 8 by default (male, chosen by ear), at 3
   diffusion steps: 0.3 s a sentence and 13-15x real time on an M5, as clear as
   5 steps when checked by speech recognition; 2 steps garbles it.
