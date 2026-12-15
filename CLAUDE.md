@@ -166,7 +166,4 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 - A scheduled or manual Actions job that rebuilds the Opus-MT conversions when
   Helsinki-NLP updates its models. It would record each source repo's commit
   in `catalog.json` and convert only the models that changed.
-- Download speed and time left beside each download's progress, on the
-  command line and in the Models panel, so a large model (TranslateGemma is
-  8.4 GB) shows how long it will take.
 - A code review of the stack before merging.
