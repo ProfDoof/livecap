@@ -15,6 +15,14 @@ use crate::translate::Lang;
 /// by tools/publish_opus_mt.py.
 pub(super) const OPUS_REPO: &str = "ProfDoof101/livecap-opus-mt-ct2";
 const SHERPA_RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+/// Parakeet's files, at a fixed commit. sherpa-onnx replaces its release
+/// archives in place (the Parakeet one changed on 2026-12-14), which breaks
+/// any pinned SHA-256; a Hugging Face commit never changes. This is the
+/// version livecap was tested with, before that change.
+const PARAKEET_FILES: &str =
+    "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/ed5d745623472f97cfc2e6c2916ee248798fc5a8";
+/// The TranslateGemma GGUF repo's commit, for the same reason.
+const GEMMA_COMMIT: &str = "41d7c8aa650b26791225ad9d0597e674e680da96";
 
 /// Something that is downloaded and removed as a unit.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -152,8 +160,6 @@ pub(super) struct Part {
 pub(super) enum Unpack {
     /// Saved at this path inside the model folder.
     File(PathBuf),
-    /// A .tar.bz2 archive, unpacked into the model folder.
-    TarBz2,
 }
 
 impl Offer {
@@ -171,12 +177,10 @@ impl Offer {
                     sha256: Sha256::hex("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
                     unpack: Unpack::File(SILERO_FILE.into()),
                 },
-                Part {
-                    url: format!("{SHERPA_RELEASES}/{PARAKEET_DIR}.tar.bz2"),
-                    bytes: 487_211_443,
-                    sha256: Sha256::hex("1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"),
-                    unpack: Unpack::TarBz2,
-                },
+                parakeet("encoder.int8.onnx", 652_282_294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+                parakeet("decoder.int8.onnx", 11_845_274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+                parakeet("joiner.int8.onnx", 6_355_277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+                parakeet("tokens.txt", 93_939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
             ],
         )
     }
@@ -186,12 +190,22 @@ impl Offer {
         Self::new(
             Model::Gemma,
             vec![Part {
-                url: format!("https://huggingface.co/mradermacher/translategemma-12b-it-GGUF/resolve/main/{GEMMA_FILE}"),
+                url: format!("https://huggingface.co/mradermacher/translategemma-12b-it-GGUF/resolve/{GEMMA_COMMIT}/{GEMMA_FILE}"),
                 bytes: 8_445_052_672,
                 sha256: Sha256::hex("be458d9ab099e0f418bc5687c5e97cf1555c3d32a012a196744db917656becbc"),
                 unpack: Unpack::File(PathBuf::from(GEMMA_DIR).join(GEMMA_FILE)),
             }],
         )
+    }
+}
+
+/// One of Parakeet's files, saved in its folder under the same name.
+fn parakeet(name: &str, bytes: u64, sha256: &str) -> Part {
+    Part {
+        url: format!("{PARAKEET_FILES}/{name}"),
+        bytes,
+        sha256: Sha256::hex(sha256),
+        unpack: Unpack::File(PathBuf::from(PARAKEET_DIR).join(name)),
     }
 }
 

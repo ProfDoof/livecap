@@ -1209,7 +1209,6 @@ name = "livecap"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bzip2 0.6.1",
  "clap",
  "cpal",
  "crossbeam-channel",
@@ -1221,7 +1220,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "sherpa-onnx",
- "tar",
  "ureq 3.6.0",
 ]
 

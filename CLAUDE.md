@@ -97,17 +97,26 @@ The GUI's Models section does the same.
 - Downloads go to a staging folder, are checked against their SHA-256, and are
   only then moved into place. Stopped downloads resume with HTTP range
   requests.
+- Fixed models come from Hugging Face URLs pinned to a commit
+  (`resolve/<sha>/...`), never `main` or a GitHub release asset: sherpa-onnx
+  replaced its Parakeet archive in place on 2026-12-14, which broke the pinned
+  SHA-256.
 
 ## Translation engines and defaults
 
-Speed was measured on an M5 MacBook, for one sentence into one language:
+Speed for one sentence into one language, on an M5 MacBook and on Windows
+(Radeon RX 7900 XT; Opus-MT on the CPU, one thread):
 
-| Engine | Time | Quality |
-|---|---|---|
-| Opus-MT base | 30–120 ms | literal |
-| Opus-MT big | 80–245 ms | much better, still literal on idioms |
-| Apple Translation | 0.3–1.5 s | good on idioms; macOS 26+ |
-| TranslateGemma 12B | 1.1–2.4 s | best; handles idioms; limited by memory bandwidth on the Mac |
+| Engine | Mac | Windows | Quality |
+|---|---|---|---|
+| Opus-MT base | 30–120 ms | 30–60 ms | literal |
+| Opus-MT big | 80–245 ms | 50–130 ms | much better, still literal on idioms |
+| Apple Translation | 0.3–1.5 s | — | good on idioms; macOS 26+ |
+| TranslateGemma 12B | 1.1–2.4 s | 0.5–1.6 s | best; handles idioms; limited by memory bandwidth on the Mac |
+
+Speech recognition adds about 400 ms after a phrase ends on either: 300 ms of
+silence to end the phrase, then about 100 ms to decode. DirectML is no faster
+than the CPU for Parakeet.
 
 The defaults: Opus-MT big translates partials (speech still in progress). For
 finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
@@ -141,9 +150,8 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 
 ## Open work
 
-- The first Windows build, translator fixes there, and TranslateGemma speed on
-  the 7900 XT.
-- Live system-audio capture has been tested only with recordings so far.
+- Live microphone capture has not been tested on Windows (system audio has,
+  through WASAPI loopback).
 - A Windows tray icon. Until then the window stays visible, and closing it
   quits.
 - A scheduled or manual Actions job that rebuilds the Opus-MT conversions when
