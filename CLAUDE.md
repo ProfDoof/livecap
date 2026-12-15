@@ -164,6 +164,10 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
     (orderOut, then orderFrontRegardless).
   - Work other than drawing belongs in eframe's `logic()`, because `ui()` is
     skipped while the window is on another Space.
+- **Checking the window on Windows:** `tools\capture-window.ps1 -ProcessId
+  <pid> -Out x.png` saves the window as an image, and `CloseMainWindow()`
+  closes it like its close button. Neither takes over the screen, which the
+  person at the computer may be using.
 - **Product decisions (macOS):**
   - It shows on one Space by default, with a setting for every Space.
   - The window is hidden unless captions are running or settings are open.
