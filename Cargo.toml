@@ -61,7 +61,7 @@ raw-window-handle = "0.6.2"
 
 # Installers, built by cargo-packager (`cargo install cargo-packager --locked`):
 #   macOS:   cargo packager --release --formats dmg    (also makes livecap.app)
-#   Windows: cargo packager --release --formats nsis
+#   Windows: cargo packager --release --formats nsis   (after tools\windows-env.ps1)
 # They land in target/packages. Models are not included; the app downloads them.
 [package.metadata.packager]
 product-name = "livecap"

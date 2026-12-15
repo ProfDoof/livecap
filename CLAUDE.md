@@ -72,7 +72,9 @@ Everything runs offline once models are downloaded.
 - **Installers** (packaging layer): `cargo install cargo-packager --locked`,
   then:
   - macOS: `cargo packager --release --formats dmg`
-  - Windows: `cargo packager --release --formats nsis`
+  - Windows: `tools\windows-env.ps1`, then `cargo packager --release
+    --formats nsis`. The installer lands in `C:\lc\packages` (through the
+    `target` junction, `target\packages`).
 
   The Mac app is ad-hoc signed with the hardened runtime, so
   `packaging/entitlements.plist` must disable library validation and allow
