@@ -15,7 +15,6 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Args, Parser, Subcommand};
@@ -226,7 +225,7 @@ fn run_cli(models_dir: Option<PathBuf>, command: CliCommand) -> std::process::Ex
     // and ends the process itself.
     #[cfg(target_os = "macos")]
     {
-        thread::spawn(move || {
+        std::thread::spawn(move || {
             // A panic must end the process too: the main thread never will.
             // (Printing to a closed pipe, as in `livecap devices | head`, panics.)
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(app(models_dir, command))));
