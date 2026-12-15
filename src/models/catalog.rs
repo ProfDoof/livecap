@@ -66,11 +66,13 @@ impl Model {
 /// Opus-MT folder name such as `opus-mt-en-fr` or `opus-mt-tc-big-en-fr`.
 impl fmt::Display for Model {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Speech => f.write_str("speech"),
-            Self::Gemma => f.write_str("translategemma"),
-            Self::OpusMt(pair) => f.write_str(&pair.folder()),
-        }
+        // pad, so that widths such as {:<30} line names up.
+        let name = match self {
+            Self::Speech => "speech".to_owned(),
+            Self::Gemma => "translategemma".to_owned(),
+            Self::OpusMt(pair) => pair.folder(),
+        };
+        f.pad(&name)
     }
 }
 
