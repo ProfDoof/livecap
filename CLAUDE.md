@@ -43,7 +43,7 @@ Everything runs offline once models are downloaded.
   helpers).
 - **Windows:** run `tools\windows-env.ps1` in PowerShell, then `cargo build
   --release`. Output goes to `C:\lc` (set `CARGO_TARGET_DIR` first to change
-  it). You need these installed:
+  it), and `target` becomes a junction to it. You need these installed:
   - Visual Studio (or its Build Tools), with the "Desktop development with
     C++" workload, which includes CMake and Ninja
   - the Vulkan SDK (for llama.cpp's GPU backend)
@@ -57,7 +57,12 @@ Everything runs offline once models are downloaded.
     for the CMake builds (oneDNN would otherwise pick `/MD`).
   - Ninja, not the Visual Studio generator, which builds llama.cpp's
     vulkan-shaders-gen out of order.
-  - A short target folder, because cl.exe fails on paths over 260 characters.
+  - A short target folder, because cl.exe fails on paths over 260
+    characters, with `target` a junction to it, because the packager takes
+    the DLLs from `target/release`. These do not work: building in the
+    repository through a `subst` drive (Cargo resolves it to the long path),
+    and Cargo's `build-dir` (sherpa-onnx copies its DLLs next to its build
+    folder, not into `target/release`).
   - No Intel OpenMP: ct2rs 0.12 cannot link it with MSVC, so MKL runs one
     thread per translator. Opus-MT is still as fast as on the Mac (big: 50–130 ms).
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's

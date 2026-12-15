@@ -5,17 +5,33 @@
 #   cargo build --release
 #
 # Why each setting is needed:
+# - CARGO_TARGET_DIR, a short folder (C:\lc unless already set): build
+#   folders nest deeply, and cl.exe fails on paths over 260 characters even
+#   with long paths enabled. A subst drive does not help, because Cargo
+#   resolves it back to the long path. The repository's target\ becomes a
+#   junction to that folder, so the packager, which looks in
+#   target\release, finds the DLLs sherpa-onnx copies there.
 # - Visual Studio's developer environment: Ninja needs cl.exe on PATH.
 # - CMAKE_GENERATOR=Ninja: with the Visual Studio generator, MSBuild runs
 #   llama.cpp's vulkan-shaders-gen sub-build out of order and fails.
 # - CMAKE_TOOLCHAIN_FILE: builds every C++ library with the static C runtime,
 #   as CTranslate2 requires (see tools\windows-static-crt.cmake).
-# - CARGO_TARGET_DIR: a short path. Deep build folders pass MAX_PATH, which
-#   cl.exe does not support even with long paths enabled.
 # - VULKAN_SDK and nuget.exe: llama.cpp's Vulkan backend, and the MKL download.
 
 $ErrorActionPreference = 'Stop'
-$repo = Split-Path -Parent $PSScriptRoot
+$repo = (Resolve-Path (Split-Path -Parent $PSScriptRoot)).Path
+
+if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = 'C:\lc' }
+New-Item -ItemType Directory -Force $env:CARGO_TARGET_DIR | Out-Null
+$target = Join-Path $repo 'target'
+$link = Get-Item $target -Force -ErrorAction SilentlyContinue
+if (-not $link) {
+    New-Item -ItemType Junction -Path $target -Target $env:CARGO_TARGET_DIR | Out-Null
+} elseif ($link.LinkType -ne 'Junction') {
+    throw "$target is a folder, not a junction to $env:CARGO_TARGET_DIR. Delete it and run this again."
+} elseif ((Resolve-Path $link.Target[0]).Path -ne (Resolve-Path $env:CARGO_TARGET_DIR).Path) {
+    throw "$target points to $($link.Target), not $env:CARGO_TARGET_DIR. Delete the junction and run this again."
+}
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -36,5 +52,4 @@ if (-not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
 
 $env:CMAKE_GENERATOR = 'Ninja'
 $env:CMAKE_TOOLCHAIN_FILE = "$repo\tools\windows-static-crt.cmake" -replace '\\', '/'
-if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = 'C:\lc' }
-Write-Host "Ready to build livecap; output goes to $env:CARGO_TARGET_DIR"
+Write-Host "Ready to build livecap; target\ is $env:CARGO_TARGET_DIR"
