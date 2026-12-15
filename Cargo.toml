@@ -32,10 +32,12 @@ ct2rs = { version = "0.12.0", default-features = false, features = ["accelerate"
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Intel MKL and oneDNN for fast int8 on x86. Nothing to install: the build
-# downloads MKL and builds oneDNN from source.
+# Intel MKL and oneDNN for fast int8 on x86. The build downloads MKL with
+# nuget.exe, which must be on PATH, and builds oneDNN from source.
+# No Intel OpenMP: ct2rs 0.12 cannot find or link it with MSVC, so MKL runs
+# sequentially (one thread per translator).
 # No CUDA: the target machine has an AMD GPU.
-ct2rs = { version = "0.12.0", default-features = false, features = ["mkl", "dnnl", "openmp-runtime-intel"] }
+ct2rs = { version = "0.12.0", default-features = false, features = ["mkl", "dnnl"] }
 # Vulkan runs on AMD GPUs without ROCm (needs the Vulkan SDK to build). No
 # OpenMP here: the model runs on the GPU, and MKL already brings Intel's OpenMP.
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }

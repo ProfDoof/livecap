@@ -41,13 +41,25 @@ Everything runs offline once models are downloaded.
 - **macOS:** `cargo build --release`. build.rs compiles the Swift files in
   `swift/` (Apple Translation; in the GUI layer, also window and menu bar
   helpers).
-- **Windows:** you need these installed:
-  - Visual Studio Build Tools, with the "Desktop development with C++" workload
-  - CMake
+- **Windows:** run `tools\windows-env.ps1` in PowerShell, then `cargo build
+  --release`. Output goes to `C:\lc` (set `CARGO_TARGET_DIR` first to change
+  it). You need these installed:
+  - Visual Studio (or its Build Tools), with the "Desktop development with
+    C++" workload, which includes CMake and Ninja
   - the Vulkan SDK (for llama.cpp's GPU backend)
+  - NuGet (`winget install Microsoft.NuGet`), which ct2rs uses to download MKL
 
   Intel oneAPI is not needed: ct2rs downloads MKL and builds oneDNN itself. No
-  CUDA, because the PC has an AMD Radeon RX 7900 XT with 20 GB.
+  CUDA, because the PC has an AMD Radeon RX 7900 XT with 20 GB. The script
+  explains each setting; in short:
+  - Everything uses the static C runtime, because CTranslate2 forces it:
+    `+crt-static` in `.cargo/config.toml`, and `tools/windows-static-crt.cmake`
+    for the CMake builds (oneDNN would otherwise pick `/MD`).
+  - Ninja, not the Visual Studio generator, which builds llama.cpp's
+    vulkan-shaders-gen out of order.
+  - A short target folder, because cl.exe fails on paths over 260 characters.
+  - No Intel OpenMP: ct2rs 0.12 cannot link it with MSVC, so MKL runs one
+    thread per translator. Opus-MT is still as fast as on the Mac (big: 50–130 ms).
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
   SentencePiece bundle different protobuf versions, which clash when both are
   static. build.rs adds an `@executable_path` rpath for the dylibs.

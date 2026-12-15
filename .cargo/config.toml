@@ -2,3 +2,9 @@
 # linker does not warn that its objects target a newer macOS than the binary.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "15.0"
+
+# CTranslate2 (ct2rs) is always built against the static C runtime (/MT), so
+# every other C and C++ library must be too, or linking fails with
+# LNK2038 RuntimeLibrary mismatches.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
