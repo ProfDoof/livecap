@@ -128,7 +128,7 @@ impl ModelsPanel {
         let cancel = Arc::new(AtomicBool::new(false));
         self.failures.remove(&model);
         self.downloads
-            .insert(model.clone(), Download { progress: Progress { done: 0, total: offer.bytes }, cancel: cancel.clone() });
+            .insert(model.clone(), Download { progress: Progress { done: 0, total: offer.bytes, speed: None }, cancel: cancel.clone() });
         let (store, events, ctx) = (self.store.clone(), self.events.clone(), ctx.clone());
         thread::spawn(move || {
             let result = store.install(&offer, &cancel, &mut |p| {
@@ -272,6 +272,10 @@ impl ModelsPanel {
                 actions.push(Action::Download(offer.clone()));
             }
         });
+        // Below the row, which has no room for it beside the bar.
+        if let Some(pace) = self.downloads.get(model).and_then(|d| d.progress.pace()) {
+            ui.label(RichText::new(pace).weak());
+        }
         if let Some(error) = self.failures.get(model) {
             ui.label(RichText::new(error).color(Color32::from_rgb(255, 150, 120)));
         }
