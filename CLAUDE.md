@@ -197,7 +197,6 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 
 - Live microphone capture has not been tested on Windows (system audio has,
   through WASAPI loopback).
-- Check that models load on Windows from a folder whose path is not ASCII (a
-  user name such as José): model paths reach sherpa-onnx as UTF-8 strings, and
-  its C++ may open them with the ANSI code page. If they fail, pass short (8.3)
-  paths or move the default models folder.
+- Non-ASCII model folders on Windows work where 8.3 short names exist (see
+  Lessons learned). On a volume without them, Opus-MT would still fail in a
+  folder outside the ANSI code page.
