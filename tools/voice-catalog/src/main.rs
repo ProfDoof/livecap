@@ -12,6 +12,14 @@
 //!   (Blizzard 2013) or Ryan (CC BY-NC-SA) voices is non-commercial.
 //!
 //! Voices left out are listed at the end of the file, with the reason.
+//!
+//! `-- mirror <folder>` then downloads every listed voice's archive, and
+//! Silero VAD, into a folder laid out for the Hugging Face mirror livecap
+//! downloads from, checking each file's size and SHA-256. GitHub release
+//! assets can be replaced in place; a Hugging Face commit cannot. The
+//! maintainer uploads the folder, then sets the mirror's commit in
+//! src/models/catalog.rs. Files already there and correct are kept, so a
+//! stopped run continues.
 
 #[path = "../../../src/models/licence.rs"]
 #[allow(dead_code)]
@@ -19,16 +27,25 @@ mod licence;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::{Read, Write as _};
+use std::path::Path;
 use std::thread;
 
 use anyhow::{Context, Result, bail};
 use licence::{Licence, Terms, terms_of};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 const RELEASE: &str = "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models";
 const PIPER: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
 const OUT: &str = "data/piper-voices.toml";
 const REVIEWED: &str = "tools/voice-catalog/reviewed.toml";
+const RELEASE_FILES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
+/// Silero VAD, as src/models/catalog.rs gives it. Keep the two together.
+const SILERO_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
+const SILERO_BYTES: u64 = 643_854;
+const SILERO_SHA256: &str = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
 
 #[derive(Deserialize)]
 struct Release {
@@ -218,9 +235,130 @@ fn base_licence(card: &str) -> Result<Option<Licence>, String> {
 }
 
 fn main() -> Result<()> {
-    if !std::path::Path::new("Cargo.toml").exists() || !std::path::Path::new(REVIEWED).exists() {
+    if !Path::new("Cargo.toml").exists() || !Path::new(REVIEWED).exists() {
         bail!("run this from the livecap repository root");
     }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => catalog(),
+        ["mirror", folder] => mirror(Path::new(folder)),
+        _ => bail!("usage: voice-catalog [mirror <folder>]"),
+    }
+}
+
+/// A voice as data/piper-voices.toml lists it: what the mirror needs.
+#[derive(Deserialize)]
+struct Listed {
+    id: String,
+    language: String,
+    region: String,
+    name: String,
+    quality: String,
+    bytes: u64,
+    sha256: String,
+    licence: String,
+    base: Option<String>,
+    evidence: String,
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    voice: Vec<Listed>,
+}
+
+/// Fills `folder` with what the Hugging Face mirror holds:
+/// `silero_vad.onnx`, `piper/vits-piper-<id>.tar.bz2` for each listed voice,
+/// and a README saying where each came from and under which licence.
+fn mirror(folder: &Path) -> Result<()> {
+    let listing: Listing = toml::from_str(&fs::read_to_string(OUT)?).with_context(|| format!("could not read {OUT}"))?;
+    fs::create_dir_all(folder.join("piper"))?;
+    fetch_checked(SILERO_URL, SILERO_BYTES, SILERO_SHA256, &folder.join("silero_vad.onnx"))?;
+    for (n, v) in listing.voice.iter().enumerate() {
+        let name = format!("vits-piper-{}.tar.bz2", v.id);
+        eprint!("\r[{}/{}] {name}{:20}", n + 1, listing.voice.len(), "");
+        fetch_checked(&format!("{RELEASE_FILES}/{name}"), v.bytes, &v.sha256, &folder.join("piper").join(&name))?;
+    }
+    eprintln!();
+
+    let mut readme = String::from(
+        "# livecap mirror\n\n\
+         Files livecap downloads, kept here because GitHub release assets can be\n\
+         replaced in place, and livecap pins each file's SHA-256 and this repo's commit.\n\
+         Written by `tools/voice-catalog -- mirror` in github.com/ProfDoof/livecap.\n\n\
+         - `silero_vad.onnx`: Silero VAD (MIT), from the sherpa-onnx `asr-models` release.\n\
+         - `piper/`: Piper voices, packed by sherpa-onnx (`tts-models` release) with\n  \
+           espeak-ng-data. Each archive holds the voice's model card. Licences, as\n  \
+           read from the model cards (a voice trained from another is also bound by\n  \
+           that one's licence):\n\n\
+         | Voice | Language | Licence | Trained from | Model card |\n|---|---|---|---|---|\n",
+    );
+    for v in &listing.voice {
+        writeln!(
+            readme,
+            "| {} ({}, {}) | {}, {} | {} | {} | {} |",
+            v.id,
+            v.name,
+            v.quality,
+            v.language,
+            v.region,
+            v.licence,
+            v.base.as_deref().unwrap_or("—"),
+            v.evidence
+        )?;
+    }
+    fs::write(folder.join("README.md"), readme)?;
+    eprintln!("{}: silero_vad.onnx, {} voices and README.md", folder.display(), listing.voice.len());
+    Ok(())
+}
+
+/// Downloads `url` to `dest` unless a file of that size and SHA-256 is there.
+fn fetch_checked(url: &str, bytes: u64, sha256: &str, dest: &Path) -> Result<()> {
+    if fs::metadata(dest).is_ok_and(|m| m.len() == bytes) && sha256_of(&mut File::open(dest)?)? == sha256 {
+        return Ok(());
+    }
+    let part = dest.with_extension("part");
+    let mut body = ureq::get(url).header("User-Agent", "livecap-voice-catalog").call()?.into_body().into_reader();
+    let mut out = File::create(&part)?;
+    let mut hasher = Sha256::new();
+    let mut got = 0u64;
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = body.read(&mut buf).with_context(|| format!("could not download {url}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+        got += n as u64;
+    }
+    out.sync_all()?;
+    let sha = hex(&hasher.finalize());
+    if got != bytes || sha != sha256 {
+        let _ = fs::remove_file(&part);
+        bail!("{url}: got {got} bytes with SHA-256 {sha}, expected {bytes} bytes with {sha256}; regenerate {OUT} first");
+    }
+    fs::rename(&part, dest)?;
+    Ok(())
+}
+
+fn sha256_of(r: &mut impl Read) -> Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0; 1 << 16];
+    loop {
+        let n = r.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hex(&hasher.finalize()));
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Rewrites data/piper-voices.toml.
+fn catalog() -> Result<()> {
     let sherpa = sherpa_voices()?;
     eprintln!("{} Piper voices in the sherpa-onnx release", sherpa.len());
     let piper: BTreeMap<String, PiperVoice> = serde_json::from_str(&get(&format!("{PIPER}/voices.json"))?)?;
