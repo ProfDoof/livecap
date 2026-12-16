@@ -43,6 +43,8 @@ const OUT: &str = "data/piper-voices.toml";
 const REVIEWED: &str = "tools/voice-catalog/reviewed.toml";
 const RELEASE_FILES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
 /// Silero VAD, as src/models/catalog.rs gives it. Keep the two together.
+/// The Hugging Face repo the mirror is uploaded to.
+const MIRROR_REPO: &str = "ProfDoof101/livecap-sherpa-onnx";
 const SILERO_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
 const SILERO_BYTES: u64 = 643_854;
 const SILERO_SHA256: &str = "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
@@ -280,8 +282,21 @@ fn mirror(folder: &Path) -> Result<()> {
     }
     eprintln!();
 
-    let mut readme = String::from(
-        "# livecap mirror\n\n\
+    // The YAML block is the model card's metadata. The files carry several
+    // licences, listed in the table, so it says "other" and links here; the
+    // Hub only takes an https link.
+    let mut readme = format!(
+        "---\n\
+         license: other\n\
+         license_name: several\n\
+         license_link: https://huggingface.co/{MIRROR_REPO}/blob/main/README.md\n\
+         tags:\n\
+         - sherpa-onnx\n\
+         - piper\n\
+         - text-to-speech\n\
+         - voice-activity-detection\n\
+         ---\n\n\
+         # Silero VAD and Piper voices for livecap\n\n\
          Files livecap downloads, kept here because GitHub release assets can be\n\
          replaced in place, and livecap pins each file's SHA-256 and this repo's commit.\n\
          Written by `tools/voice-catalog -- mirror` in github.com/ProfDoof/livecap.\n\n\
@@ -306,6 +321,25 @@ fn mirror(folder: &Path) -> Result<()> {
             v.evidence
         )?;
     }
+    // The archives carry espeak-ng-data, which is GPL, without its licence.
+    readme.push_str(
+        "\n\
+## espeak-ng-data\n\
+\n\
+Each Piper archive includes `espeak-ng-data/`, the pronunciation data of\n\
+espeak-ng, under GPL-3.0-or-later (https://www.gnu.org/licenses/gpl-3.0.html).\n\
+Its source is at https://github.com/espeak-ng/espeak-ng.\n\
+\n\
+## Non-commercial voices\n\
+\n\
+Voices whose licence, or the licence of the voice they were trained from, is\n\
+CC-BY-NC, CC-BY-NC-SA, Mycroft-non-commercial, DataBaker-non-commercial or\n\
+Blizzard-2013 may only be used for non-commercial purposes.\n\
+\n\
+## Removal\n\
+\n\
+To have a file removed, open a discussion on this repository.\n",
+    );
     fs::write(folder.join("README.md"), readme)?;
     eprintln!("{}: silero_vad.onnx, {} voices and README.md", folder.display(), listing.voice.len());
     Ok(())
