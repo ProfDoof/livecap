@@ -138,9 +138,9 @@ while speech recognition is not installed.
 - Fixed models come from Hugging Face URLs pinned to a commit
   (`resolve/<sha>/...`), never `main` or a GitHub release asset: sherpa-onnx
   replaced its Parakeet archive in place on 2026-12-14, which broke the pinned
-  SHA-256. Files with no Hugging Face copy from their makers (Silero VAD) are
-  mirrored at huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same
-  way.
+  SHA-256. Files with no Hugging Face copy from their makers (Silero VAD, the
+  Piper voices) are mirrored at
+  huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same way.
 
 ## Debug recordings
 
@@ -196,6 +196,14 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   made where the user says so (`--non-commercial`, or the window's "Allow
   non-commercial voices"). `src/models/licence.rs` is shared by the app,
   build.rs and the tool.
+- **The voice mirror.** The voices download from
+  huggingface.co/ProfDoof101/livecap-sherpa-onnx at a fixed commit
+  (`MIRROR_FILES` in `src/models/catalog.rs`), not the sherpa-onnx release.
+  After the list changes: `cargo run --release --manifest-path
+  tools/voice-catalog/Cargo.toml -- mirror <folder>` downloads and checks
+  every voice and Silero and writes the README with their licences; upload
+  the folder (`hf upload ProfDoof101/livecap-sherpa-onnx <folder> .`), then
+  set `MIRROR_FILES` to the new commit.
 - Measured end to end into BlackHole with Apple Translation: each phrase is
   heard about 1-1.4 s after it ends. A phrase that would be heard more than
   3 s after it was translated is spoken faster (up to 1.25x at 10 s); past

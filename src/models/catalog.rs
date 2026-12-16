@@ -17,8 +17,8 @@ use crate::translate::Lang;
 /// by tools/publish_opus_mt.py.
 pub(super) const OPUS_REPO: &str = "ProfDoof101/livecap-opus-mt-ct2";
 /// Files of sherpa-onnx's GitHub releases that have no copy on Hugging Face
-/// from their makers, mirrored there at a fixed commit (Silero; on a layer
-/// above, the Piper voices). `tools/voice-catalog -- mirror` fills the mirror.
+/// from their makers, mirrored there at a fixed commit (Silero and the
+/// Piper voices). `tools/voice-catalog -- mirror` fills the mirror.
 const MIRROR_FILES: &str =
     "https://huggingface.co/ProfDoof101/livecap-sherpa-onnx/resolve/8b857082aab7342af57aa7037c004a61f9ebbdb4";
 /// Parakeet's files, at a fixed commit. sherpa-onnx replaces its release
@@ -32,8 +32,6 @@ const GEMMA_COMMIT: &str = "41d7c8aa650b26791225ad9d0597e674e680da96";
 /// Supertonic 3's files, at a fixed commit of the sherpa-onnx maintainer's
 /// copy: the same files as its GitHub release archive, which can be replaced
 /// in place.
-/// The Piper voices, as sherpa-onnx packs them (with espeak-ng-data).
-const SHERPA_VOICES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
 const SUPERTONIC_FILES: &str =
     "https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/resolve/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4";
 
@@ -217,7 +215,8 @@ impl Offer {
             licence: info.licence,
             base: info.base,
             parts: vec![Part {
-                url: format!("{SHERPA_VOICES}/{}.tar.bz2", info.folder()),
+                // As sherpa-onnx packs them, with espeak-ng-data.
+                url: format!("{MIRROR_FILES}/piper/{}.tar.bz2", info.folder()),
                 bytes: info.bytes,
                 sha256: info.sha256,
                 unpack: Unpack::TarBz2,
