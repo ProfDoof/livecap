@@ -168,16 +168,24 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   <pid> -Out x.png` saves the window as an image, and `CloseMainWindow()`
   closes it like its close button. Neither takes over the screen, which the
   person at the computer may be using.
-- **Product decisions (macOS):**
-  - It shows on one Space by default, with a setting for every Space.
+- **Windows tray icon:** the notification area icon (`tray-icon` crate)
+  stands in for the menu bar icon. A hidden window gets no frames, so a tray
+  click that needs the window shows it at once, with `ShowWindow`, and the
+  app acts on the click at the next frame.
+- **Checking the tray without the mouse:** clicks reach tray-icon's hidden
+  window (class `tray_icon_app`) as message 6002 with the mouse message in
+  `lParam`. A right click opens the menu; `MN_GETHMENU` on the menu window
+  gives its items, and `WM_COMMAND` with an item's ID to the tray window
+  chooses it. UI Automation does not see the menu's items.
+- **Product decisions:**
+  - (macOS) It shows on one Space by default, with a setting for every Space.
   - The window is hidden unless captions are running or settings are open.
   - The close button stops captions and hides the window; Quit is in the menu
-    bar.
+    bar (macOS) or the tray icon's menu (Windows). A left click on the tray
+    icon opens the settings.
 
 ## Open work
 
 - Live microphone capture has not been tested on Windows (system audio has,
   through WASAPI loopback).
-- A Windows tray icon. Until then the window stays visible, and closing it
-  quits.
 - A code review of the stack before merging.

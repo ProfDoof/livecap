@@ -135,11 +135,17 @@ struct App {
     #[cfg(target_os = "macos")]
     menu_shown: Option<(bool, bool)>,
     /// Whether the window was last shown or hidden; `None` before the first frame.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     window_shown: Option<bool>,
-    /// Quit was chosen from the menu bar, so closing the window must not be stopped.
-    #[cfg(target_os = "macos")]
+    /// Quit was chosen from the menu bar or tray, so closing the window must not be stopped.
+    #[cfg(any(target_os = "macos", windows))]
     quitting: bool,
+    /// The notification area icon. Without it, closing the window quits.
+    #[cfg(windows)]
+    tray: Option<windows::Tray>,
+    /// Whether the tray last showed captions as running; `None` before the first frame.
+    #[cfg(windows)]
+    tray_running: Option<bool>,
 }
 
 impl App {
@@ -147,6 +153,8 @@ impl App {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         #[cfg(target_os = "macos")]
         macos::install_menu_bar(&cc.egui_ctx);
+        #[cfg(windows)]
+        let tray = windows::Tray::new(&cc.egui_ctx);
         let form = Form {
             play,
             source: SourceKind::System,
@@ -174,17 +182,26 @@ impl App {
             spaces_applied: None,
             #[cfg(target_os = "macos")]
             menu_shown: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             window_shown: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             quitting: false,
+            #[cfg(windows)]
+            tray_running: None,
             devices: Vec::new(),
             active: None,
             transcript: Transcript::new(KEEP_LINES),
             languages: Vec::new(),
             messages: Vec::new(),
             show_settings: true,
+            #[cfg(windows)]
+            tray: None,
         };
+        #[cfg(windows)]
+        match tray {
+            Ok(tray) => app.tray = Some(tray),
+            Err(e) => app.messages.push(format!("Could not add the notification area icon: {e:#}")),
+        }
         app.refresh_devices();
         if autostart {
             app.start(&cc.egui_ctx);
@@ -321,6 +338,52 @@ impl App {
         let wanted = self.active.is_some() || self.show_settings;
         if self.window_shown != Some(wanted) {
             macos::set_shown(frame, wanted);
+            self.window_shown = Some(wanted);
+        }
+    }
+
+    /// Acts on tray icon clicks, and keeps the tray and window in step, as
+    /// `menu_bar` does on macOS.
+    #[cfg(windows)]
+    fn tray(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use windows::TrayAction;
+        windows::remember_window(frame);
+        if self.tray.is_none() {
+            return;
+        }
+        for action in windows::take_tray_actions() {
+            match action {
+                TrayAction::ToggleCaptions => match &self.active {
+                    None => self.start(ctx),
+                    Some(Active { status, .. }) if status.is_running() => self.stop(),
+                    Some(_) => {} // already stopping
+                },
+                TrayAction::Settings => self.show_settings = true,
+                TrayAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // The window's close button puts the app away rather than quitting it:
+        // it stops captions and closes settings, which hides the window below.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.stop();
+            self.show_settings = false;
+        }
+        let running = self.active.as_ref().is_some_and(|a| a.status.is_running());
+        if self.tray_running != Some(running)
+            && let Some(tray) = &self.tray
+        {
+            tray.show_running(running);
+            self.tray_running = Some(running);
+        }
+        // With the tray icon to bring it back, the window only needs to be
+        // seen while there are captions to show or settings to change.
+        let wanted = self.active.is_some() || self.show_settings;
+        if self.window_shown != Some(wanted) {
+            windows::set_shown(wanted);
             self.window_shown = Some(wanted);
         }
     }
@@ -515,7 +578,9 @@ impl eframe::App for App {
         self.models.poll();
         #[cfg(target_os = "macos")]
         self.menu_bar(ctx, frame);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        self.tray(ctx, frame);
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (ctx, frame);
     }
 
@@ -651,6 +716,186 @@ mod macos {
             && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
         {
             f(appkit.ns_view.as_ptr());
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    //! The notification area (tray) icon, standing in for the macOS menu bar
+    //! icon, and showing and hiding the window. Windows sends the tray's clicks
+    //! to the main thread, through the message loop eframe runs.
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    use anyhow::{Context as _, Result};
+    use eframe::egui;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow};
+
+    /// A tray choice, acted on at the next frame.
+    #[derive(Clone, Copy, Debug)]
+    pub enum TrayAction {
+        ToggleCaptions,
+        Settings,
+        Quit,
+    }
+
+    static ACTIONS: Mutex<Vec<TrayAction>> = Mutex::new(Vec::new());
+    /// The window's HWND, or 0 before the first frame.
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+    pub struct Tray {
+        icon: TrayIcon,
+        toggle: MenuItem,
+    }
+
+    impl Tray {
+        /// Adds the icon and its menu. Call on the main thread.
+        pub fn new(ctx: &egui::Context) -> Result<Self> {
+            let toggle = MenuItem::new("Start captions", true, None);
+            let settings = MenuItem::new("Settings…", true, None);
+            let quit = MenuItem::new("Quit livecap", true, None);
+            let menu = Menu::new();
+            menu.append_items(&[&toggle, &settings, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 3] = [
+                (toggle.id().clone(), TrayAction::ToggleCaptions),
+                (settings.id().clone(), TrayAction::Settings),
+                (quit.id().clone(), TrayAction::Quit),
+            ];
+            let repaint = ctx.clone();
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
+                if let Some((_, action)) = ids.iter().find(|(id, _)| *id == event.id) {
+                    act(*action, &repaint);
+                }
+            })));
+            let repaint = ctx.clone();
+            // A left click shows the window with its settings, as the menu's
+            // Settings does; the right click opens the menu.
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    act(TrayAction::Settings, &repaint);
+                }
+            }));
+            let icon = TrayIconBuilder::new()
+                .with_icon(icon(false)?)
+                .with_tooltip("livecap")
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
+                .build()
+                .context("could not add the icon")?;
+            Ok(Self { icon, toggle })
+        }
+
+        pub fn show_running(&self, running: bool) {
+            self.toggle.set_text(if running { "Stop captions" } else { "Start captions" });
+            let _ = self.icon.set_tooltip(Some(if running { "livecap: captions on" } else { "livecap" }));
+            if let Ok(icon) = icon(running) {
+                let _ = self.icon.set_icon(Some(icon));
+            }
+        }
+    }
+
+    /// Queues `action` for the next frame. A hidden window gets no frames, so
+    /// anything that needs the window shows it here, at once.
+    fn act(action: TrayAction, repaint: &egui::Context) {
+        ACTIONS.lock().unwrap().push(action);
+        match action {
+            TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
+            TrayAction::Quit => {}
+        }
+        repaint.request_repaint();
+    }
+
+    /// Tray choices made since the last call, oldest first.
+    pub fn take_tray_actions() -> Vec<TrayAction> {
+        std::mem::take(&mut *ACTIONS.lock().unwrap())
+    }
+
+    /// Notes the window's HWND, for showing it from the tray.
+    pub fn remember_window(frame: &eframe::Frame) {
+        if let Ok(handle) = frame.window_handle()
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            WINDOW.store(win32.hwnd.get(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_shown(shown: bool) {
+        let hwnd = WINDOW.load(Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        let hwnd = hwnd as *mut std::ffi::c_void;
+        // SAFETY: `hwnd` is our window, which lives until the process ends,
+        // and this is the main thread, which owns it.
+        unsafe {
+            ShowWindow(hwnd, if shown { SW_SHOW } else { SW_HIDE });
+            if shown {
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    /// The icon: a speech bubble with two lines of caption, grey while idle
+    /// and blue while captions run, so it reads on light and dark taskbars.
+    fn icon(running: bool) -> Result<Icon> {
+        Icon::from_rgba(icon_pixels(running), ICON_SIZE, ICON_SIZE).context("could not make the icon")
+    }
+
+    const ICON_SIZE: u32 = 32;
+
+    /// RGBA pixels of the icon, `ICON_SIZE` square.
+    fn icon_pixels(running: bool) -> Vec<u8> {
+        let fill: [u8; 4] = if running { [0x25, 0x63, 0xeb, 0xff] } else { [0x6b, 0x72, 0x80, 0xff] };
+        let line: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
+        let size = ICON_SIZE as i32;
+        let mut pixels = vec![0u8; (size * size * 4) as usize];
+        for y in 0..size {
+            for x in 0..size {
+                let in_bubble = rounded_rect(x, y, (1, 3, 30, 23), 5);
+                // The tail, under the bubble's left side.
+                let in_tail = (23..30).contains(&y) && x >= 7 && x <= 7 + (29 - y);
+                let in_line = ((10..13).contains(&y) && (7..25).contains(&x)) || ((15..18).contains(&y) && (7..19).contains(&x));
+                let colour = match (in_bubble || in_tail, in_line) {
+                    (true, true) => line,
+                    (true, false) => fill,
+                    (false, _) => continue,
+                };
+                let at = ((y * size + x) * 4) as usize;
+                pixels[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+        pixels
+    }
+
+    /// Whether (x, y) is inside the rectangle (left, top, right, bottom),
+    /// inclusive, with corners rounded by `radius`.
+    fn rounded_rect(x: i32, y: i32, (left, top, right, bottom): (i32, i32, i32, i32), radius: i32) -> bool {
+        if x < left || x > right || y < top || y > bottom {
+            return false;
+        }
+        let cx = x.clamp(left + radius, right - radius);
+        let cy = y.clamp(top + radius, bottom - radius);
+        (x - cx).pow(2) + (y - cy).pow(2) <= radius.pow(2)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn icon_has_bubble_lines_and_clear_corners() {
+            let pixels = icon_pixels(false);
+            assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+            let at = |x: u32, y: u32| &pixels[((y * ICON_SIZE + x) * 4) as usize..][..4];
+            assert_eq!(at(0, 0)[3], 0, "corner is see-through");
+            assert_eq!(at(3, 6), [0x6b, 0x72, 0x80, 0xff], "bubble is filled");
+            assert_eq!(at(10, 11), [0xff; 4], "caption line is white");
+            assert_ne!(icon_pixels(true), pixels, "running looks different");
         }
     }
 }
