@@ -549,6 +549,7 @@ impl App {
                     Some(_) => {} // already stopping
                 },
                 TrayAction::Settings => self.show_settings = true,
+                TrayAction::SaveRecording => self.save_recording(),
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1177,6 +1178,7 @@ mod windows {
     pub enum TrayAction {
         ToggleCaptions,
         Settings,
+        SaveRecording,
         Quit,
     }
 
@@ -1194,12 +1196,14 @@ mod windows {
         pub fn new(ctx: &egui::Context) -> Result<Self> {
             let toggle = MenuItem::new("Start captions", true, None);
             let settings = MenuItem::new("Settings…", true, None);
+            let save = MenuItem::new("Save the last minute of audio", true, None);
             let quit = MenuItem::new("Quit livecap", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&toggle, &settings, &PredefinedMenuItem::separator(), &quit])?;
-            let ids: [(MenuId, TrayAction); 3] = [
+            menu.append_items(&[&toggle, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 4] = [
                 (toggle.id().clone(), TrayAction::ToggleCaptions),
                 (settings.id().clone(), TrayAction::Settings),
+                (save.id().clone(), TrayAction::SaveRecording),
                 (quit.id().clone(), TrayAction::Quit),
             ];
             let repaint = ctx.clone();
@@ -1241,7 +1245,7 @@ mod windows {
         ACTIONS.lock().unwrap().push(action);
         match action {
             TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
-            TrayAction::Quit => {}
+            TrayAction::SaveRecording | TrayAction::Quit => {}
         }
         repaint.request_repaint();
     }
