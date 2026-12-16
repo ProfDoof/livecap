@@ -362,11 +362,12 @@ impl Status {
     }
 }
 
-/// What the menu bar menu shows.
-#[cfg(target_os = "macos")]
+/// What the menu bar menu (macOS) or tray menu (Windows) shows.
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MenuState {
     running: bool,
+    #[cfg(target_os = "macos")]
     all_spaces: bool,
     speak_mode: bool,
     /// `Some` while speaking: whether it is muted.
@@ -420,9 +421,9 @@ struct App {
     /// The notification area icon. Without it, closing the window quits.
     #[cfg(windows)]
     tray: Option<windows::Tray>,
-    /// Whether the tray last showed captions as running; `None` before the first frame.
+    /// What the tray last showed; `None` before the first frame.
     #[cfg(windows)]
-    tray_running: Option<bool>,
+    tray_shown: Option<MenuState>,
 }
 
 impl App {
@@ -467,7 +468,7 @@ impl App {
             #[cfg(any(target_os = "macos", windows))]
             quitting: false,
             #[cfg(windows)]
-            tray_running: None,
+            tray_shown: None,
             devices: Vec::new(),
             mics: Vec::new(),
             outputs: Vec::new(),
@@ -617,8 +618,9 @@ impl App {
         self.active.as_ref().and_then(|a| a.status.speaking())
     }
 
-    /// For the Mac menu bar; the window's own button reads the state for its label.
-    #[cfg(target_os = "macos")]
+    /// For the Mac menu bar and the Windows tray; the window's own button
+    /// reads the state for its label.
+    #[cfg(any(target_os = "macos", windows))]
     fn toggle_mute(&self) {
         if let Some(s) = self.speaking() {
             s.set_muted(!s.is_muted());
@@ -766,6 +768,7 @@ impl App {
                 },
                 TrayAction::Settings => self.show_settings = true,
                 TrayAction::SaveRecording => self.save_recording(),
+                TrayAction::ToggleMute => self.toggle_mute(),
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -779,12 +782,16 @@ impl App {
             self.stop();
             self.show_settings = false;
         }
-        let running = self.active.as_ref().is_some_and(|a| a.status.is_running());
-        if self.tray_running != Some(running)
+        let shown = MenuState {
+            running: self.active.as_ref().is_some_and(|a| a.status.is_running()),
+            speak_mode: self.form.mode == Mode::Speak,
+            muted: self.speaking().map(SpeakSession::is_muted),
+        };
+        if self.tray_shown != Some(shown)
             && let Some(tray) = &self.tray
         {
-            tray.show_running(running);
-            self.tray_running = Some(running);
+            tray.show(shown);
+            self.tray_shown = Some(shown);
         }
         // With the tray icon to bring it back, the window only needs to be
         // seen while there are captions to show or settings to change.
@@ -1505,7 +1512,7 @@ mod windows {
     use anyhow::{Context as _, Result};
     use eframe::egui;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow};
 
@@ -1515,6 +1522,7 @@ mod windows {
         ToggleCaptions,
         Settings,
         SaveRecording,
+        ToggleMute,
         Quit,
     }
 
@@ -1525,6 +1533,7 @@ mod windows {
     pub struct Tray {
         icon: TrayIcon,
         toggle: MenuItem,
+        mute: CheckMenuItem,
     }
 
     impl Tray {
@@ -1532,12 +1541,15 @@ mod windows {
         pub fn new(ctx: &egui::Context) -> Result<Self> {
             let toggle = MenuItem::new("Start captions", true, None);
             let settings = MenuItem::new("Settings…", true, None);
+            // Only while speaking (see `show`).
+            let mute = CheckMenuItem::new("Mute speaking", false, false, None);
             let save = MenuItem::new("Save the last minute of audio", true, None);
             let quit = MenuItem::new("Quit livecap", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&toggle, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
-            let ids: [(MenuId, TrayAction); 4] = [
+            menu.append_items(&[&toggle, &mute, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 5] = [
                 (toggle.id().clone(), TrayAction::ToggleCaptions),
+                (mute.id().clone(), TrayAction::ToggleMute),
                 (settings.id().clone(), TrayAction::Settings),
                 (save.id().clone(), TrayAction::SaveRecording),
                 (quit.id().clone(), TrayAction::Quit),
@@ -1557,19 +1569,29 @@ mod windows {
                 }
             }));
             let icon = TrayIconBuilder::new()
-                .with_icon(icon(false)?)
+                .with_icon(icon(Look::Idle)?)
                 .with_tooltip("livecap")
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
                 .build()
                 .context("could not add the icon")?;
-            Ok(Self { icon, toggle })
+            Ok(Self { icon, toggle, mute })
         }
 
-        pub fn show_running(&self, running: bool) {
-            self.toggle.set_text(if running { "Stop captions" } else { "Start captions" });
-            let _ = self.icon.set_tooltip(Some(if running { "livecap: captions on" } else { "livecap" }));
-            if let Ok(icon) = icon(running) {
+        pub fn show(&self, state: super::MenuState) {
+            let super::MenuState { running, speak_mode, muted } = state;
+            let what = if speak_mode { "speaking" } else { "captions" };
+            self.toggle.set_text(if running { format!("Stop {what}") } else { format!("Start {what}") });
+            // Muda cannot hide an item, so Mute is greyed out unless speaking.
+            self.mute.set_enabled(muted.is_some());
+            self.mute.set_checked(muted == Some(true));
+            let (look, tooltip) = match (running, muted) {
+                (false, _) => (Look::Idle, "livecap".to_string()),
+                (true, Some(true)) => (Look::Muted, "livecap: speaking, muted".to_string()),
+                (true, _) => (Look::Running, format!("livecap: {what} on")),
+            };
+            let _ = self.icon.set_tooltip(Some(tooltip));
+            if let Ok(icon) = icon(look) {
                 let _ = self.icon.set_icon(Some(icon));
             }
         }
@@ -1581,7 +1603,7 @@ mod windows {
         ACTIONS.lock().unwrap().push(action);
         match action {
             TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
-            TrayAction::SaveRecording | TrayAction::Quit => {}
+            TrayAction::SaveRecording | TrayAction::ToggleMute | TrayAction::Quit => {}
         }
         repaint.request_repaint();
     }
@@ -1616,17 +1638,31 @@ mod windows {
         }
     }
 
-    /// The icon: a speech bubble with two lines of caption, grey while idle
-    /// and blue while captions run, so it reads on light and dark taskbars.
-    fn icon(running: bool) -> Result<Icon> {
-        Icon::from_rgba(icon_pixels(running), ICON_SIZE, ICON_SIZE).context("could not make the icon")
+    /// What the icon shows.
+    #[derive(Clone, Copy)]
+    enum Look {
+        Idle,
+        Running,
+        /// Speaking, muted.
+        Muted,
+    }
+
+    /// The icon: a speech bubble with two lines of caption, grey while idle,
+    /// blue while captions or speaking run and amber while muted, so it reads
+    /// on light and dark taskbars.
+    fn icon(look: Look) -> Result<Icon> {
+        Icon::from_rgba(icon_pixels(look), ICON_SIZE, ICON_SIZE).context("could not make the icon")
     }
 
     const ICON_SIZE: u32 = 32;
 
     /// RGBA pixels of the icon, `ICON_SIZE` square.
-    fn icon_pixels(running: bool) -> Vec<u8> {
-        let fill: [u8; 4] = if running { [0x25, 0x63, 0xeb, 0xff] } else { [0x6b, 0x72, 0x80, 0xff] };
+    fn icon_pixels(look: Look) -> Vec<u8> {
+        let fill: [u8; 4] = match look {
+            Look::Idle => [0x6b, 0x72, 0x80, 0xff],
+            Look::Running => [0x25, 0x63, 0xeb, 0xff],
+            Look::Muted => [0xd9, 0x77, 0x06, 0xff],
+        };
         let line: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
         let size = ICON_SIZE as i32;
         let mut pixels = vec![0u8; (size * size * 4) as usize];
@@ -1665,13 +1701,14 @@ mod windows {
 
         #[test]
         fn icon_has_bubble_lines_and_clear_corners() {
-            let pixels = icon_pixels(false);
+            let pixels = icon_pixels(Look::Idle);
             assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
             let at = |x: u32, y: u32| &pixels[((y * ICON_SIZE + x) * 4) as usize..][..4];
             assert_eq!(at(0, 0)[3], 0, "corner is see-through");
             assert_eq!(at(3, 6), [0x6b, 0x72, 0x80, 0xff], "bubble is filled");
             assert_eq!(at(10, 11), [0xff; 4], "caption line is white");
-            assert_ne!(icon_pixels(true), pixels, "running looks different");
+            assert_ne!(icon_pixels(Look::Running), pixels, "running looks different");
+            assert_ne!(icon_pixels(Look::Muted), icon_pixels(Look::Running), "muted looks different");
         }
     }
 }
