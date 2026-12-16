@@ -1,0 +1,59 @@
+# Rebuilds the Opus-MT models livecap downloads when Helsinki-NLP changes them.
+#
+# Only by hand (Actions > Opus-MT models > Run workflow, once this file is on
+# main), to save Actions minutes. See tools/publish_opus_mt.py.
+# - By default a dry run: lists the models new or changed since they were
+#   published, on the run's page, and changes nothing.
+# - With "Convert and upload": converts only those, and merges them into
+#   huggingface.co/ProfDoof101/livecap-opus-mt-ct2. Needs the repository
+#   secret HF_TOKEN, a Hugging Face token that can write to it.
+name: Opus-MT models
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Convert and upload
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One upload at a time.
+concurrency: opus-mt
+
+env:
+  HF_REPO: ProfDoof101/livecap-opus-mt-ct2
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      # This is a SHA-256 repository, which actions/checkout cannot fetch yet,
+      # so plain git does it.
+      # The ref goes through the environment, not into the script's text.
+      - name: Check out
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          git fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: List new and changed models
+        run: uv run tools/publish_opus_mt.py check "$HF_REPO"
+
+      - name: Convert them
+        if: inputs.upload
+        run: uv run tools/publish_opus_mt.py convert --changed "$HF_REPO" --jobs 2
+
+      - name: Upload
+        if: inputs.upload
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: uv run tools/publish_opus_mt.py upload "$HF_REPO"

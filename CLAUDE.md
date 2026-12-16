@@ -96,6 +96,13 @@ The GUI's Models section does the same.
   ProfDoof101/livecap-opus-mt-ct2`, rebuilds and republishes them.
   Conversions must run in separate processes; threads break PyTorch's model
   loading.
+- When Helsinki-NLP updates models: `check <repo>` lists those new or changed
+  since they were published, `convert --changed <repo>` converts only those,
+  and `upload` merges them into the published catalog. `catalog.json` records
+  each model's source commit, and a model counts as changed only when a file
+  its conversion reads does (not its model card). The "Opus-MT models"
+  workflow (by hand, a dry run unless "Convert and upload" is ticked) does
+  this on Linux; uploading needs the `HF_TOKEN` repository secret.
 - Some models write several languages and need a target token, such as
   `>>por<<`. The token comes from `TARGET_TOKENS` in `src/translate/opus_mt.rs`,
   and the Python script keeps a copy of that table: change both together.
@@ -165,7 +172,4 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   through WASAPI loopback).
 - A Windows tray icon. Until then the window stays visible, and closing it
   quits.
-- A scheduled or manual Actions job that rebuilds the Opus-MT conversions when
-  Helsinki-NLP updates its models. It would record each source repo's commit
-  in `catalog.json` and convert only the models that changed.
 - A code review of the stack before merging.
