@@ -14,7 +14,11 @@ use crate::translate::Lang;
 /// The Hugging Face repo of Opus-MT models converted for CTranslate2, filled
 /// by tools/publish_opus_mt.py.
 pub(super) const OPUS_REPO: &str = "ProfDoof101/livecap-opus-mt-ct2";
-const SHERPA_RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+/// Files of sherpa-onnx's GitHub releases that have no copy on Hugging Face
+/// from their makers, mirrored there at a fixed commit (Silero; on a layer
+/// above, the Piper voices). `tools/voice-catalog -- mirror` fills the mirror.
+const MIRROR_FILES: &str =
+    "https://huggingface.co/ProfDoof101/livecap-sherpa-onnx/resolve/8b857082aab7342af57aa7037c004a61f9ebbdb4";
 /// Parakeet's files, at a fixed commit. sherpa-onnx replaces its release
 /// archives in place (the Parakeet one changed on 2026-12-14), which breaks
 /// any pinned SHA-256; a Hugging Face commit never changes. This is the
@@ -174,7 +178,7 @@ impl Offer {
             Model::Speech,
             vec![
                 Part {
-                    url: format!("{SHERPA_RELEASES}/{SILERO_FILE}"),
+                    url: format!("{MIRROR_FILES}/{SILERO_FILE}"),
                     bytes: 643_854,
                     sha256: Sha256::hex("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
                     unpack: Unpack::File(SILERO_FILE.into()),

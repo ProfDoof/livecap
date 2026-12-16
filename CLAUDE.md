@@ -105,7 +105,9 @@ The GUI's Models section does the same.
 - Fixed models come from Hugging Face URLs pinned to a commit
   (`resolve/<sha>/...`), never `main` or a GitHub release asset: sherpa-onnx
   replaced its Parakeet archive in place on 2026-12-14, which broke the pinned
-  SHA-256.
+  SHA-256. Files with no Hugging Face copy from their makers (Silero VAD) are
+  mirrored at huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same
+  way.
 
 ## Translation engines and defaults
 
