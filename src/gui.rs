@@ -883,6 +883,12 @@ impl App {
                 TrayAction::Settings => self.show_settings = true,
                 TrayAction::SaveRecording => self.save_recording(),
                 TrayAction::ToggleMute => self.toggle_mute(),
+                // The Models window is drawn in the main window's frames, which
+                // a hidden window does not get, so settings open behind it.
+                TrayAction::Models => {
+                    self.show_settings = true;
+                    self.open_models();
+                }
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1738,6 +1744,7 @@ mod windows {
         Settings,
         SaveRecording,
         ToggleMute,
+        Models,
         Quit,
     }
 
@@ -1756,16 +1763,18 @@ mod windows {
         pub fn new(ctx: &egui::Context) -> Result<Self> {
             let toggle = MenuItem::new("Start captions", true, None);
             let settings = MenuItem::new("Settings…", true, None);
+            let models = MenuItem::new("Models…", true, None);
             // Only while speaking (see `show`).
             let mute = CheckMenuItem::new("Mute speaking", false, false, None);
             let save = MenuItem::new("Save the last minute of audio", true, None);
             let quit = MenuItem::new("Quit livecap", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&toggle, &mute, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
-            let ids: [(MenuId, TrayAction); 5] = [
+            menu.append_items(&[&toggle, &mute, &settings, &models, &save, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 6] = [
                 (toggle.id().clone(), TrayAction::ToggleCaptions),
                 (mute.id().clone(), TrayAction::ToggleMute),
                 (settings.id().clone(), TrayAction::Settings),
+                (models.id().clone(), TrayAction::Models),
                 (save.id().clone(), TrayAction::SaveRecording),
                 (quit.id().clone(), TrayAction::Quit),
             ];
@@ -1817,7 +1826,7 @@ mod windows {
     fn act(action: TrayAction, repaint: &egui::Context) {
         ACTIONS.lock().unwrap().push(action);
         match action {
-            TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
+            TrayAction::Settings | TrayAction::Models | TrayAction::ToggleCaptions => set_shown(true),
             TrayAction::SaveRecording | TrayAction::ToggleMute | TrayAction::Quit => {}
         }
         repaint.request_repaint();
