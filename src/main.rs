@@ -366,27 +366,39 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
 }
 
 /// livecap is a console program, so that its commands can print. Started
-/// from the Start menu or Explorer, Windows gives it a console window of its
-/// own; the caption window lets go of that one, which closes it. A console it
-/// shares, such as the terminal it was typed into, is left alone.
+/// from the Start menu or Explorer:
+/// - On Windows 11 24H2 and later, its manifest (packaging/livecap.manifest)
+///   keeps Windows from giving it a console at all, so none flashes up. Its
+///   output then goes nowhere, so it is sent to the log instead.
+/// - On older Windows it gets a console window of its own, which the caption
+///   window lets go of, closing it.
+///
+/// A console it shares, such as the terminal it was typed into, is left alone.
 #[cfg(windows)]
 fn detach_own_console() {
     use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
     let mut processes = [0u32; 2];
     // SAFETY: the buffer is valid for the length given.
     let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
-    if sharing == 1 {
-        // SAFETY: no arguments; only detaches this process from its console.
-        unsafe { FreeConsole() };
-        redirect_output();
+    match sharing {
+        // No console: started detached.
+        0 => redirect_output(),
+        // A console of its own.
+        1 => {
+            // SAFETY: no arguments; only detaches this process from its console.
+            unsafe { FreeConsole() };
+            redirect_output();
+        }
+        _ => {}
     }
 }
 
 /// Points standard output and error at a log file in the data folder (or
 /// at NUL), for both Rust and the C runtime the C++ libraries print through.
-/// After `FreeConsole` they still hold the freed console's handle values,
-/// which Windows can give to files opened later: a stray log line would
-/// then be written into a download or the settings file.
+/// Started detached, they have nowhere to write. After `FreeConsole` they
+/// still hold the freed console's handle values, which Windows can give to
+/// files opened later: a stray log line would then be written into a
+/// download or the settings file.
 #[cfg(windows)]
 fn redirect_output() {
     use std::os::windows::io::IntoRawHandle;

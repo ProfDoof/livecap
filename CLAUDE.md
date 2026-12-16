@@ -182,10 +182,17 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   `lParam`. A right click opens the menu; `MN_GETHMENU` on the menu window
   gives its items, and `WM_COMMAND` with an item's ID to the tray window
   chooses it. UI Automation does not see the menu's items.
-- **Windows console:** started from the Start menu, the window app frees the
-  console Windows gave it and sends its output to `livecap.log` in the data
-  folder. Freed console handles would otherwise be reused by files opened
-  later. Errors at startup are shown in a dialog on both platforms.
+- **Windows console:** livecap is a console program, so its commands print in
+  the terminal. Started from the Start menu, the window app sends its output
+  to `livecap.log` in the data folder. Errors at startup are shown in a
+  dialog on both platforms.
+  - On Windows 11 24H2 and later, `packaging/livecap.manifest` (embedded by
+    build.rs) sets `consoleAllocationPolicy` to `detached`, so Windows gives
+    it no console and none flashes up.
+  - Older Windows gives it a console, which it frees, so a console flashes
+    briefly. Freed console handles would otherwise be reused by files opened
+    later. The C runtimes inside the sherpa-onnx and ONNX Runtime DLLs keep
+    the freed handles, so a line they print there could still land in a file.
 - **Product decisions:**
   - (macOS) It shows on one Space by default, with a setting for every Space.
   - The window is hidden unless captions are running or settings are open.
