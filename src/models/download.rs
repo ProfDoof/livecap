@@ -10,7 +10,7 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -276,7 +276,7 @@ fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, meter: &mut Meter) 
             have = 0;
         }
     }
-    let mut file = if have > 0 { OpenOptions::new().append(true).open(dest)? } else { File::create(dest)? };
+    let mut file = open_part(dest, have > 0)?;
     let mut buf = vec![0; 1 << 16];
     let mut fruitless = 0;
     while meter.read < part.bytes {
@@ -303,6 +303,25 @@ fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, meter: &mut Meter) 
     })
 }
 
+/// Opens a part's file for writing at its end, emptied unless `keep`. Not in
+/// append mode, which on Windows cannot be emptied when a request has to
+/// start over.
+fn open_part(dest: &Path, keep: bool) -> io::Result<File> {
+    let mut file = OpenOptions::new().create(true).write(true).truncate(false).open(dest)?;
+    if !keep {
+        file.set_len(0)?;
+    }
+    file.seek(SeekFrom::End(0))?;
+    Ok(file)
+}
+
+/// Empties a part's file, so the next write lands at its start.
+fn empty(file: &mut File) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(())
+}
+
 /// Why one request ended early.
 enum Stop {
     /// The network: worth another request from where it stopped.
@@ -322,7 +341,7 @@ fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Met
     if meter.read > 0 && response.status().as_u16() != 206 {
         // The server sent the whole file again: start over.
         meter.restart();
-        file.set_len(0).map_err(|e| Stop::Fatal(e.into()))?;
+        empty(file).map_err(|e| Stop::Fatal(e.into()))?;
     }
     let mut body = response.into_body().into_reader();
     loop {
@@ -337,6 +356,28 @@ fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Met
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_that_starts_over_is_written_from_the_start() {
+        let dir = std::env::temp_dir().join(format!("livecap-part-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("part");
+        fs::write(&dest, b"0123").unwrap();
+        // Continuing: writes go after what is there.
+        let mut file = open_part(&dest, true).unwrap();
+        file.write_all(b"45").unwrap();
+        // The server sent the whole file again: emptied, then written from the start.
+        empty(&mut file).unwrap();
+        file.write_all(b"abc").unwrap();
+        drop(file);
+        assert_eq!(fs::read(&dest).unwrap(), b"abc");
+        // A fresh download empties what an earlier one left.
+        let mut file = open_part(&dest, false).unwrap();
+        file.write_all(b"x").unwrap();
+        drop(file);
+        assert_eq!(fs::read(&dest).unwrap(), b"x");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn speed_needs_two_seconds_and_follows_the_last_five() {
