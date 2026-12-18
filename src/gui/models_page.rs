@@ -429,7 +429,9 @@ impl ModelsPage {
     pub fn show(&mut self, ui: &mut egui::Ui, shared: Shared<'_>) -> Vec<Request> {
         let mut shared = shared;
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Esc in a text field only leaves the field.
+        let typing = ctx.memory(|m| m.focused().is_some());
+        if !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.open = false;
         }
         let mut actions = Vec::new();
@@ -640,7 +642,7 @@ impl ModelsPage {
                             hover: Some("macOS allows its voices only for personal, non-commercial use.".into()),
                         },
                     );
-                    ui.horizontal(|ui| self.voice_buttons(ui, v, &lang, true, shared, actions));
+                    ui.horizontal(|ui| self.voice_buttons(ui, v, &lang, shared, actions));
                     ui.end_row();
                 }
             });
@@ -658,8 +660,9 @@ impl ModelsPage {
                 self.model_row(ui, &Model::Supertonic, "Supertonic 3", "31 languages, ten speakers; sounds synthetic", shared, actions);
             }
             for v in piper {
+                // Installed ones stay listed, so that they can be deleted.
                 let voice = VoiceChoice::Piper { voice: v.id(), speaker: 0 };
-                if !usable(&voice, &mut hidden) {
+                if !self.installed.contains(&Model::Piper(v.id())) && !usable(&voice, &mut hidden) {
                     continue;
                 }
                 let info = v.info();
@@ -674,9 +677,9 @@ impl ModelsPage {
         }
     }
 
-    /// ▶ and Use, for a voice that can speak now.
-    fn voice_buttons(&self, ui: &mut egui::Ui, voice: &VoiceChoice, lang: &Lang, ready: bool, shared: &Shared<'_>, actions: &mut Vec<Action>) {
-        if !ready {
+    /// ▶ and Use, for a voice that can speak now and is allowed.
+    fn voice_buttons(&self, ui: &mut egui::Ui, voice: &VoiceChoice, lang: &Lang, shared: &Shared<'_>, actions: &mut Vec<Action>) {
+        if !*shared.non_commercial && voice.terms() == Terms::NonCommercial {
             return;
         }
         let preview = ui
@@ -744,8 +747,10 @@ impl ModelsPage {
                     Model::Supertonic => Some(VoiceChoice::Supertonic(crate::speak::Speaker::default())),
                     _ => None,
                 };
-                if let (Some(voice), Ok(lang)) = (voice, Lang::best_match(&self.voice_lang).ok_or(())) {
-                    self.voice_buttons(ui, &voice, &lang, true, shared, actions);
+                if let Some(voice) = voice
+                    && let Some(lang) = Lang::best_match(&self.voice_lang)
+                {
+                    self.voice_buttons(ui, &voice, &lang, shared, actions);
                 }
             } else if let Some(offer) = offer {
                 let download = ui.small_button("Download");

@@ -81,8 +81,11 @@ impl Phonemizer {
                 // SAFETY: the lock is held, and espeak-ng was initialized.
                 unsafe { sys::espeak_Terminate() };
             }
+            // Without DONT_EXIT, espeak-ng calls exit(1) when it cannot load
+            // its data, ending the whole app rather than failing this voice.
+            let options = sys::espeakINITIALIZE_DONT_EXIT as i32;
             // SAFETY: the lock is held, and `data` outlives the call.
-            let rate = unsafe { sys::espeak_Initialize(sys::espeak_AUDIO_OUTPUT_AUDIO_OUTPUT_SYNCHRONOUS, 0, data.as_ptr(), 0) };
+            let rate = unsafe { sys::espeak_Initialize(sys::espeak_AUDIO_OUTPUT_AUDIO_OUTPUT_SYNCHRONOUS, 0, data.as_ptr(), options) };
             if rate <= 0 {
                 bail!("espeak-ng could not start with the data in {}", self.data.display());
             }

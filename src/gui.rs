@@ -20,7 +20,7 @@ use crate::models::{Model, ModelStore, OpusSize};
 use crate::recording::{self, Recent};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
 use crate::models::{NonCommercialUse, Terms};
-use crate::speak::{self, SpeakSession, Speaker, VoiceChoice};
+use crate::speak::{self, SpeakSession, VoiceChoice};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
@@ -157,13 +157,7 @@ fn load_voice<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<VoiceChoi
 
 impl SpeakForm {
     fn target(&self) -> Result<Lang> {
-        let to = self.to.clone().context("choose a language to speak in")?;
-        if let Some(voice) = &self.voice
-            && !voice.speaks(&to)
-        {
-            bail!("{} cannot speak {to}; choose another voice", voice.describe());
-        }
-        Ok(to)
+        self.to.clone().context("choose a language to speak in")
     }
 
     /// The translation settings, and the device to speak into.
@@ -531,15 +525,9 @@ impl App {
     }
 
     fn refresh_devices(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.system_voices = speak::apple::installed()
-                .into_iter()
-                .map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang })
-                .collect();
-            // The natural voices first: Premium, then Enhanced, then the rest.
-            self.system_voices.sort_by_key(VoiceChoice::preference);
-        }
+        self.system_voices = speak::system_voices();
+        // The natural voices first: Premium, then Enhanced, then the rest.
+        self.system_voices.sort_by_key(VoiceChoice::preference);
         match capture::device_names(self.form.source) {
             Ok(names) => self.devices = names,
             Err(e) => self.messages.push(format!("Could not list devices: {e:#}")),
@@ -642,14 +630,8 @@ impl App {
             mic => mic.clone(),
         };
         let source = self.played().unwrap_or_else(|| Source::new(SourceKind::Mic, mic));
-        let voice = match &speak.voice {
-            Some(voice) => voice.clone(),
-            None => {
-                let to = &languages[0];
-                speak::best_voice(&self.voices_for(speak.to.as_ref()), to, self.permit().as_ref())
-                    .with_context(|| format!("no voice for {to} is installed and allowed: open Models"))?
-            }
-        };
+        let to = &languages[0];
+        let voice = self.voice_to_use(to).with_context(|| format!("no voice for {to} is installed and allowed: open Models"))?;
         let session = SpeakSession::start(
             self.store.clone(),
             source,
@@ -676,28 +658,25 @@ impl App {
     /// `VoiceChoice::preference`).
     fn voices_for(&self, to: Option<&Lang>) -> Vec<VoiceChoice> {
         let Some(to) = to else { return Vec::new() };
-        let installed = self.models.installed();
-        let mut voices: Vec<VoiceChoice> = self.system_voices.clone();
-        if installed.contains(&Model::Supertonic) {
-            voices.extend(Speaker::all().map(VoiceChoice::Supertonic));
-        }
-        for model in installed {
-            if let Model::Piper(id) = model {
-                let speakers = id.entry().info().speakers;
-                voices.extend((0..speakers).map(|speaker| VoiceChoice::Piper { voice: *id, speaker }));
-            }
-        }
+        let mut voices = speak::voices(self.models.installed(), &self.system_voices);
         voices.retain(|v| v.speaks(to));
         voices.sort_by_key(VoiceChoice::preference);
         voices
     }
 
-    /// Plays the chosen voice on this computer's speakers or headphones.
+    /// The voice that speaks `to`: the one chosen while it is installed, speaks
+    /// it and is allowed; otherwise, or until one is chosen, the most natural
+    /// one that is allowed.
+    fn voice_to_use(&self, to: &Lang) -> Option<VoiceChoice> {
+        speak::voice_to_use(self.form.speak.voice.as_ref(), &self.voices_for(Some(to)), to, self.permit().as_ref())
+    }
+
+    /// Plays the voice in use on this computer's speakers or headphones.
     fn preview_voice(&self) {
         match self.form.speak.target() {
-            Ok(lang) => match &self.form.speak.voice {
-                Some(voice) => self.preview(voice.clone(), lang),
-                None => drop(self.notes.0.send("Choose a voice first.".into())),
+            Ok(lang) => match self.voice_to_use(&lang) {
+                Some(voice) => self.preview(voice, lang),
+                None => drop(self.notes.0.send(format!("No voice for {lang} is installed and allowed: open Models."))),
             },
             Err(e) => drop(self.notes.0.send(format!("{e:#}"))),
         }
@@ -1003,16 +982,13 @@ impl App {
         };
         let (mut more_from, mut more_into) = (None, None);
         let voices = self.voices_for(self.form.speak.to.as_ref());
-        let allowed = self.form.non_commercial;
         let permit = self.permit();
+        // The voice that would speak: the one chosen, or while none is chosen
+        // (or it cannot be used now) the best one, found again each time so
+        // that a better voice installed later is used.
+        let in_use = self.form.speak.to.as_ref().and_then(|to| self.voice_to_use(to));
+        let automatic = in_use.is_some() && in_use.as_ref() != self.form.speak.voice.as_ref();
         let speak = &mut self.form.speak;
-        // Chosen for the user, as the output is: when none is chosen yet, or
-        // the chosen one cannot speak the language or is no longer installed.
-        if speak.voice.as_ref().is_none_or(|v| !voices.contains(v))
-            && let Some(to) = &speak.to
-        {
-            speak.voice = speak::best_voice(&voices, to, permit.as_ref());
-        }
         let (mut refresh, mut preview) = (false, false);
         let busy = self.previewing.load(std::sync::atomic::Ordering::Relaxed);
         egui::Grid::new("speak").num_columns(2).show(ui, |ui| {
@@ -1044,12 +1020,19 @@ impl App {
                     Terms::NonCommercial => format!("{}  · non-commercial", v.describe()),
                     _ => v.describe(),
                 };
-                let voice = egui::ComboBox::from_id_salt("voice").selected_text(speak.voice.as_ref().map_or_else(|| "Choose…".into(), label)).width(240.0).show_ui(ui, |ui| {
+                let shown = match &in_use {
+                    Some(v) if automatic => format!("Automatic: {}", label(v)),
+                    Some(v) => label(v),
+                    None => "No voice installed".into(),
+                };
+                let voice = egui::ComboBox::from_id_salt("voice").selected_text(shown).width(240.0).show_ui(ui, |ui| {
                     if voices.is_empty() {
                         ui.label("No voice for this language is installed: open Models below.");
                     }
+                    ui.selectable_value(&mut speak.voice, None, "Automatic: the most natural voice allowed")
+                        .on_hover_text("Uses the best voice installed for the language, including ones installed later");
                     for v in &voices {
-                        let usable = allowed || v.terms() != Terms::NonCommercial;
+                        let usable = speak::allowed(v, permit.as_ref());
                         ui.add_enabled_ui(usable, |ui| ui.selectable_value(&mut speak.voice, Some(v.clone()), label(v)))
                             .response
                             .on_disabled_hover_text("Licensed only for non-commercial use: allow non-commercial voices below");

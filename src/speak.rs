@@ -27,7 +27,7 @@ use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 use crate::audio::SampleRate;
 use crate::capture::Source;
 use crate::caption::Text;
-use crate::models::{ModelStore, NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, Quality, SupertonicModel, Terms};
+use crate::models::{Model, ModelStore, NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, Quality, SupertonicModel, Terms};
 use crate::phonemes::Phonemizer;
 use crate::playback::Output;
 use crate::recording::Recent;
@@ -130,8 +130,6 @@ pub enum VoiceChoice {
     Apple { id: String, name: String, lang: String },
 }
 
-/// The Spanish voices chosen by ear: Apple's Carlos (Colombia) on macOS, and
-/// elsewhere davefx (Spain), the clearest Piper voice for any use.
 impl VoiceChoice {
     /// How natural it sounds, best first: the macOS Premium and Enhanced
     /// voices, Piper's by quality, Supertonic, then the basic macOS voices.
@@ -231,32 +229,58 @@ fn apple_voice(_: &str) -> Result<VoiceChoice, String> {
     Err("Apple voices are only on macOS".into())
 }
 
-/// Every voice that can speak now: Supertonic's speakers if it is installed,
-/// the installed Piper voices, and on macOS the system's voices.
 /// The most natural of `voices` that speaks `lang` and is allowed: one
 /// licensed only for non-commercial use only with the user's `permit`.
 pub fn best_voice(voices: &[VoiceChoice], lang: &Lang, permit: Option<&NonCommercialUse>) -> Option<VoiceChoice> {
-    voices
-        .iter()
-        .filter(|v| v.speaks(lang) && (permit.is_some() || v.terms() != Terms::NonCommercial))
-        .min_by_key(|v| v.preference())
-        .cloned()
+    voices.iter().filter(|v| v.speaks(lang) && allowed(v, permit)).min_by_key(|v| v.preference()).cloned()
 }
 
-pub fn installed_voices(store: &ModelStore) -> Vec<VoiceChoice> {
-    let mut voices = Vec::new();
-    #[cfg(target_os = "macos")]
-    voices.extend(apple::installed().into_iter().map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang }));
-    for model in store.installed_models() {
+/// The voice to speak `lang` with: `chosen` while it is among `voices`,
+/// speaks `lang` and is allowed, otherwise the best one (see [`best_voice`]).
+pub fn voice_to_use(
+    chosen: Option<&VoiceChoice>,
+    voices: &[VoiceChoice],
+    lang: &Lang,
+    permit: Option<&NonCommercialUse>,
+) -> Option<VoiceChoice> {
+    match chosen {
+        Some(v) if voices.contains(v) && v.speaks(lang) && allowed(v, permit) => Some(v.clone()),
+        _ => best_voice(voices, lang, permit),
+    }
+}
+
+/// Whether `voice` may be used: one licensed only for non-commercial use
+/// only with the user's `permit`.
+pub fn allowed(voice: &VoiceChoice, permit: Option<&NonCommercialUse>) -> bool {
+    permit.is_some() || voice.terms() != Terms::NonCommercial
+}
+
+/// Every voice that can speak now, from the `installed` models and the
+/// `system` (macOS) voices: Supertonic's speakers if it is installed, each
+/// installed Piper voice's speakers, and the system's voices.
+pub fn voices<'a>(installed: impl IntoIterator<Item = &'a Model>, system: &[VoiceChoice]) -> Vec<VoiceChoice> {
+    let mut voices = system.to_vec();
+    for model in installed {
         match model {
-            crate::models::Model::Supertonic => voices.extend(Speaker::all().map(VoiceChoice::Supertonic)),
-            crate::models::Model::Piper(id) => {
-                voices.extend((0..id.entry().info().speakers).map(|speaker| VoiceChoice::Piper { voice: id, speaker }))
-            }
+            Model::Supertonic => voices.extend(Speaker::all().map(VoiceChoice::Supertonic)),
+            Model::Piper(id) => voices.extend((0..id.entry().info().speakers).map(|speaker| VoiceChoice::Piper { voice: *id, speaker })),
             _ => {}
         }
     }
     voices
+}
+
+/// The macOS voices installed on this Mac; none elsewhere.
+pub fn system_voices() -> Vec<VoiceChoice> {
+    #[cfg(target_os = "macos")]
+    return apple::installed().into_iter().map(|v| VoiceChoice::Apple { id: v.id, name: v.name, lang: v.lang }).collect();
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+/// Every voice that can speak now (see [`voices`]).
+pub fn installed_voices(store: &ModelStore) -> Vec<VoiceChoice> {
+    voices(&store.installed_models(), &system_voices())
 }
 
 impl fmt::Display for VoiceChoice {
@@ -698,6 +722,16 @@ mod tests {
         assert_eq!(best_voice(&voices, &fr, None), Some(VoiceChoice::Supertonic(Speaker::default())));
         // None of them speaks Swahili.
         assert_eq!(best_voice(&voices, &"sw".parse().unwrap(), Some(&permit)), None);
+
+        // A chosen voice is kept only while it is installed, speaks the
+        // language and is allowed; otherwise the best one speaks.
+        let carlos = apple("com.apple.voice.enhanced.es-CO.Carlos", "es-CO");
+        assert_eq!(voice_to_use(Some(&carlos), &voices, &es, Some(&permit)), Some(carlos.clone()));
+        assert_eq!(voice_to_use(Some(&carlos), &voices, &es, None), Some(piper("es_ES-davefx-medium")));
+        let miro = piper("es_ES-miro-high");
+        assert_eq!(voice_to_use(Some(&miro), &voices, &fr, None), Some(VoiceChoice::Supertonic(Speaker::default())));
+        let gone = piper("es_ES-sharvard-medium");
+        assert_eq!(voice_to_use(Some(&gone), &voices, &es, None), Some(piper("es_ES-davefx-medium")));
     }
 
     #[test]

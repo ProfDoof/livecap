@@ -54,8 +54,9 @@ private final class Collected: @unchecked Sendable {
         lock.lock()
         samples.append(contentsOf: chunk)
         rate = buffer.format.sampleRate
-        if n == 0 { finished = true }
         lock.unlock()
+        // An empty buffer marks the end of the utterance.
+        if n == 0 { finish() }
     }
 
     func finish() {
