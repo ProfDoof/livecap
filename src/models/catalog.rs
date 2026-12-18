@@ -302,6 +302,49 @@ impl Catalog {
     pub fn find(&self, model: &Model) -> Option<&Offer> {
         self.offers.iter().find(|o| &o.model == model)
     }
+
+    /// The languages a language pack can be had for: English, and every
+    /// language there is an Opus-MT model into from English.
+    pub fn pack_languages(&self) -> Vec<Lang> {
+        let english = english();
+        let mut langs: Vec<Lang> = self
+            .offers
+            .iter()
+            .filter_map(|o| match &o.model {
+                Model::OpusMt(pair) if pair.from == english => Some(pair.to.clone()),
+                _ => None,
+            })
+            .collect();
+        langs.push(english);
+        langs.sort();
+        langs.dedup();
+        langs
+    }
+
+    /// What a language pack downloads, so that captions work from the start:
+    /// speech recognition, and Opus-MT between English and `lang` both ways
+    /// (big where there is one, base otherwise; into English only from the
+    /// languages speech recognition hears). For English, speech alone.
+    pub fn language_pack(&self, lang: &Lang) -> Vec<&Offer> {
+        let english = english();
+        let mut pack: Vec<&Offer> = self.find(&Model::Speech).into_iter().collect();
+        if *lang != english {
+            pack.extend(self.best_opus(&english, lang));
+            pack.extend(self.best_opus(lang, &english));
+        }
+        pack
+    }
+
+    /// The big Opus-MT model from `from` into `to`, or the base one.
+    fn best_opus(&self, from: &Lang, to: &Lang) -> Option<&Offer> {
+        [OpusSize::Big, OpusSize::Base].into_iter().find_map(|size| {
+            self.find(&Model::OpusMt(OpusPair { from: from.clone(), to: to.clone(), size }))
+        })
+    }
+}
+
+fn english() -> Lang {
+    "en".parse().expect("en is a language code")
 }
 
 #[cfg(test)]
@@ -355,6 +398,36 @@ mod tests {
         let fr = &catalog.offers()[2];
         assert_eq!(fr.bytes, 50);
         assert!(fr.parts[0].url.ends_with("/opus-mt-tc-big-en-fr/model.bin"));
+    }
+
+    #[test]
+    fn language_packs_hold_speech_and_the_best_opus_models_both_ways() {
+        let files: Vec<_> = OPUS_FILES.iter().map(|n| file(n)).collect();
+        let entry = |size: &str, from: &str, to: &str| {
+            format!(r#"{{"size": "{size}", "from": "{from}", "to": "{to}", "files": [{}]}}"#, files.join(","))
+        };
+        let json = format!(
+            r#"{{"format": 1, "models": [{}]}}"#,
+            [
+                entry("base", "en", "es"),
+                entry("big", "en", "es"),
+                entry("base", "es", "en"),
+                entry("base", "en", "af"),
+                entry("big", "de", "en"),
+            ]
+            .join(",")
+        );
+        let catalog = Catalog::with_opus_mt(&json).unwrap();
+        let names = |lang: &str| -> Vec<String> {
+            catalog.language_pack(&lang.parse().unwrap()).iter().map(|o| o.model.to_string()).collect()
+        };
+        assert_eq!(names("es"), ["speech", "opus-mt-tc-big-en-es", "opus-mt-es-en"]);
+        // Afrikaans is not heard by speech recognition, so there is no af-en.
+        assert_eq!(names("af"), ["speech", "opus-mt-en-af"]);
+        assert_eq!(names("en"), ["speech"]);
+        let langs: Vec<String> = catalog.pack_languages().iter().map(Lang::to_string).collect();
+        // German has only de-en, so it is not offered as a pack.
+        assert_eq!(langs, ["af", "en", "es"]);
     }
 
     #[test]

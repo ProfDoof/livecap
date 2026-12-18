@@ -49,8 +49,13 @@ enum ModelsCommand {
     /// `translategemma` and Opus-MT models such as `opus-mt-tc-big-en-fr`
     /// (better) or `opus-mt-en-fr` (faster).
     Add {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "pack")]
         models: Vec<Model>,
+        /// Language packs, such as `es,fr`: speech recognition, and Opus-MT
+        /// between English and each language both ways, so captions work
+        /// from the start.
+        #[arg(long, value_delimiter = ',')]
+        pack: Vec<Lang>,
     },
     /// Delete downloaded models.
     Remove {
@@ -219,9 +224,24 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
             }
             Ok(())
         }
-        ModelsCommand::Add { models } => {
-            let needs_list = models.iter().any(|m| matches!(m, Model::OpusMt(_)));
+        ModelsCommand::Add { mut models, pack } => {
+            let needs_list = !pack.is_empty() || models.iter().any(|m| matches!(m, Model::OpusMt(_)));
             let catalog = if needs_list { store.refresh_catalog()? } else { store.catalog() };
+            let offered = catalog.pack_languages();
+            for lang in &pack {
+                let name = lang.english_name().map(|n| format!("{n} ({lang})")).unwrap_or_else(|| lang.to_string());
+                if !offered.contains(lang) {
+                    return Err(anyhow!("there is no language pack for {name}; see `livecap models list --lang {lang}`"));
+                }
+                let pack = catalog.language_pack(lang);
+                let names: Vec<String> = pack.iter().map(|o| o.model.to_string()).collect();
+                eprintln!("{name}: {}", names.join(", "));
+                for offer in pack {
+                    if !store.is_installed(&offer.model) && !models.contains(&offer.model) {
+                        models.push(offer.model.clone());
+                    }
+                }
+            }
             // Ctrl-C stops cleanly, keeping what was downloaded for next time.
             let cancel = Arc::new(AtomicBool::new(false));
             let on_ctrl_c = Arc::clone(&cancel);

@@ -85,6 +85,10 @@ Everything runs offline once models are downloaded.
 - `translategemma`: 8.4 GB
 - Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
 
+`livecap models add --pack es,fr` adds language packs: speech recognition,
+and Opus-MT between English and each language both ways (big where there is
+one; into English only from the languages Parakeet hears).
+
 The GUI's Models section does the same.
 
 - Opus-MT models are pre-converted (int8) at

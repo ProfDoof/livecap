@@ -70,6 +70,12 @@ impl Lang {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The language's English name, such as "Spanish" for `es`, if known.
+    pub fn english_name(&self) -> Option<&'static str> {
+        let table = gemma_langs::LANGUAGES;
+        table.binary_search_by(|(code, _)| code.cmp(&self.as_str())).ok().map(|i| table[i].1)
+    }
 }
 
 impl std::fmt::Display for Lang {
@@ -394,6 +400,13 @@ mod tests {
     use crate::audio::StreamPos;
     use crate::caption::Span;
     use std::sync::mpsc;
+
+    #[test]
+    fn languages_have_english_names() {
+        assert_eq!("es".parse::<Lang>().unwrap().english_name(), Some("Spanish"));
+        assert_eq!("zh-Hans".parse::<Lang>().unwrap().english_name(), Some("Chinese"));
+        assert_eq!("xx".parse::<Lang>().unwrap().english_name(), None);
+    }
 
     #[test]
     fn language_codes() {
