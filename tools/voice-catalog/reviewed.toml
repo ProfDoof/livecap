@@ -1,0 +1,13 @@
+# Voices that sherpa-onnx publishes but Piper's voice list does not describe,
+# checked by hand. Each needs the evidence for its licence: where it was read.
+
+[[voice]]
+id = "es_ES-miro-high"
+lang = "es-ES"
+language = "Spanish"
+region = "Spain"
+name = "miro"
+quality = "high"
+speakers = 1
+licence = "CC-BY-NC-SA-4.0"
+evidence = "README.md inside vits-piper-es_ES-miro-high.tar.bz2 (OpenVoiceOS/pipertts_es-ES_miro, trained on synthetic data)"

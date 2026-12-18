@@ -62,6 +62,7 @@ private enum MenuAction: Int32 {
     case quit = 5
     case saveRecording = 6
     case toggleMute = 7
+    case models = 8
 }
 
 /// The menu bar icon and its menu. Clicks are passed to Rust as action numbers.
@@ -82,6 +83,7 @@ private final class MenuBar: NSObject {
         add(allSpaces, .toggleAllSpaces, to: menu)
         menu.addItem(.separator())
         add(NSMenuItem(title: "Settings…", action: nil, keyEquivalent: ","), .settings, to: menu)
+        add(NSMenuItem(title: "Models…", action: nil, keyEquivalent: ""), .models, to: menu)
         add(NSMenuItem(title: "Save the Last Minute of Audio", action: nil, keyEquivalent: ""), .saveRecording, to: menu)
         menu.addItem(.separator())
         add(NSMenuItem(title: "Quit livecap", action: nil, keyEquivalent: "q"), .quit, to: menu)

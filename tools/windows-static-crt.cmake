@@ -14,3 +14,7 @@ foreach(lang C CXX)
   set(CMAKE_${lang}_FLAGS_MINSIZEREL "/MT /O1 /Ob1 /DNDEBUG" CACHE STRING "")
   set(CMAKE_${lang}_FLAGS_DEBUG "/MTd /Zi /Ob0 /Od /RTC1" CACHE STRING "")
 endforeach()
+
+# espeak-ng (Piper voices) needs a shim to build with Visual Studio 2026; see
+# windows-espeak-ng.h.
+set(CMAKE_PROJECT_espeak-ng_INCLUDE "${CMAKE_CURRENT_LIST_DIR}/windows-espeak-ng.cmake")

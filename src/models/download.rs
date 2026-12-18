@@ -141,6 +141,7 @@ pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress:
         let mut meter = Meter { sha: sha2::Sha256::new(), read: 0, fetched: 0, cancel, report: &mut report };
         let fetched = match &part.unpack {
             Unpack::File(path) => fetch_file(&agent, part, &staging.join(path), &mut meter),
+            Unpack::TarBz2 => fetch_archive(&agent, part, &staging, &mut meter),
         };
         let got = meter.fetched;
         fetched_before += got;
@@ -351,6 +352,29 @@ fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Met
         }
         file.write_all(&buf[..n]).map_err(|e| Stop::Fatal(anyhow::Error::from(e).context("could not save the download")))?;
     }
+}
+
+/// Downloads a .tar.bz2 archive, resumably like any file, then unpacks it
+/// into `into` once it is checked.
+fn fetch_archive(agent: &ureq::Agent, part: &Part, into: &Path, meter: &mut Meter) -> Result<()> {
+    let name = part.url.rsplit('/').next().unwrap_or("archive.tar.bz2");
+    let archive = into.join(format!(".{name}"));
+    fetch_file(agent, part, &archive, meter)?;
+    let scratch = into.join(".unpacking");
+    remove(&scratch)?;
+    fs::create_dir_all(&scratch)?;
+    tar::Archive::new(bzip2::read::BzDecoder::new(File::open(&archive)?))
+        .unpack(&scratch)
+        .context("could not unpack the archive")?;
+    for entry in fs::read_dir(&scratch)? {
+        let entry = entry?;
+        let dest = into.join(entry.file_name());
+        remove(&dest)?;
+        fs::rename(entry.path(), dest)?;
+    }
+    fs::remove_dir(&scratch)?;
+    fs::remove_file(&archive)?;
+    Ok(())
 }
 
 #[cfg(test)]

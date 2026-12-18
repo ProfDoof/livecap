@@ -20,11 +20,12 @@ Everything runs offline once models are downloaded.
   window, menu bar and tray icon (once `feature/gui`), saved settings
   (once `feature/settings`), installers (once `feature/packaging`), debug
   recordings (once `feature/debug-recordings`), and Speak for me on the
-  command line (once `feature/speak`):
+  command line and in the window (once `feature/speak` and
+  `feature/speak-gui`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/speak-gui` | Speak for me in the window |
+  | `feature/voice-catalog` | Piper and macOS voices typed by their licences, Models page |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -58,6 +59,9 @@ Everything runs offline once models are downloaded.
   - Everything uses the static C runtime, because CTranslate2 forces it:
     `+crt-static` in `.cargo/config.toml`, and `tools/windows-static-crt.cmake`
     for the CMake builds (oneDNN would otherwise pick `/MD`).
+  - The same toolchain file forces `tools/windows-espeak-ng.h` into
+    espeak-ng (Piper voices), whose bundled copy does not build with Visual
+    Studio 2026 (MSVC 14.52, on GitHub's runners) otherwise.
   - Ninja, not the Visual Studio generator, which builds llama.cpp's
     vulkan-shaders-gen out of order.
   - A short target folder, because cl.exe fails on paths over 260
@@ -90,11 +94,21 @@ Everything runs offline once models are downloaded.
 - `translategemma`: 8.4 GB
 - Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
 
+The window's Models page (Settings > Open Models…, Models… in the Mac menu
+bar or the tray menu) does the same, in three tabs: Transcription,
+Translation and Speech. Each row shows the licence and what it allows;
+non-commercial voices show only once the user ticks "Show non-commercial
+voices" (the same saved setting as "Allow non-commercial voices"). It takes
+the caption window's place, with ← Back (or Esc), rather than being a window
+of its own: eframe 0.38 gives AccessKit, and so screen readers, only the first
+window (upstream fix not yet merged: emilk/egui#8810), and a separate Models
+window was empty to them. Opening it shows the caption window if hidden.
+
 `livecap models add --pack es,fr` adds language packs: speech recognition,
 and Opus-MT between English and each language both ways (big where there is
 one; into English only from the languages Parakeet hears).
-
-The GUI's Models section does the same.
+The first launch offers the same, as "Get started" in the caption window,
+while speech recognition is not installed.
 
 - Opus-MT models are pre-converted (int8) at
   huggingface.co/ProfDoof101/livecap-opus-mt-ct2: 156 models, with a
@@ -121,9 +135,9 @@ The GUI's Models section does the same.
 - Fixed models come from Hugging Face URLs pinned to a commit
   (`resolve/<sha>/...`), never `main` or a GitHub release asset: sherpa-onnx
   replaced its Parakeet archive in place on 2026-12-14, which broke the pinned
-  SHA-256. Files with no Hugging Face copy from their makers (Silero VAD) are
-  mirrored at huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same
-  way.
+  SHA-256. Files with no Hugging Face copy from their makers (Silero VAD, the
+  Piper voices) are mirrored at
+  huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same way.
 
 ## Debug recordings
 
@@ -146,18 +160,53 @@ output is only ever a virtual microphone (BlackHole on macOS, VB-CABLE on
 Windows) that a meeting app uses as its microphone; for someone in the room,
 captions serve better. `--file x.wav` speaks a recording instead, for trying it.
 
-- The voice is Supertonic 3 (int8, `livecap models add voice`, 146 MB, MIT
-  code, OpenRAIL-M model), speaker 8 by default (male, chosen by ear), at 3
-  diffusion steps: 0.3 s a sentence and 13-15x real time on an M5, as clear as
-  5 steps when checked by speech recognition; 2 steps garbles it.
-- Kokoro and Piper cannot speak Spanish here: sherpa-onnx 2.0 dropped
-  espeak-ng, so they would need our own text-to-phoneme step.
+- Voices (`--voice`): Supertonic 3 (`supertonic:N`, int8, 146 MB, OpenRAIL-M,
+  31 languages, speakers 0-9, 3 diffusion steps: as clear as 5, while 2
+  garbles it) and Piper voices (`piper:es_ES-davefx-medium`), one language
+  each. Piper voices take IPA from espeak-ng, built from source by the
+  `espeak-rs-sys` crate (bindgen, so Windows needs LLVM: `winget install
+  LLVM.LLVM`). The IPA is made clause by clause, keeping the punctuation the
+  voices were trained with. Each voice download carries its own
+  espeak-ng-data; espeak-ng keeps global state, so `phonemes.rs` holds one
+  lock.
+- On macOS, the system's voices too (`apple:Carlos (Enhanced)`, listed by
+  `livecap voices`), through swift/AppleSpeech.swift. AVSpeechSynthesizer
+  writes into memory on its own queue, and the calling worker thread waits on
+  a semaphore (its run loop has no sources, so running it only spins). macOS's
+  licence allows its voices only "for your personal, non-commercial use", so
+  they sit behind the same `NonCommercialUse` as non-commercial Piper voices.
+- **No fixed default voice.** Until the user picks one, `speak::best_voice`
+  takes the most natural installed voice for the language that is allowed
+  (`VoiceChoice::preference`: macOS Premium and Enhanced, Piper by quality,
+  Supertonic, basic macOS voices). Without the non-commercial setting that is
+  an any-use Piper voice or Supertonic.
+- **Voice licences, in the types.** `data/piper-voices.toml` lists the voices
+  livecap offers. `cargo run --manifest-path tools/voice-catalog/Cargo.toml`
+  rewrites it from the sherpa-onnx release (sizes, SHA-256) and each voice's
+  Piper model card. A voice trained from another takes the stricter licence of
+  the two: anything from the Lessac (Blizzard 2013) or Ryan (CC BY-NC-SA)
+  voices is non-commercial. Voices whose licence or origin the tool cannot
+  read are left out, listed at the end of the file; voices outside Piper's
+  list go through `tools/voice-catalog/reviewed.toml` by hand. build.rs turns
+  the list into a `static PiperVoice<AnyUse | WithRules | NonCommercial>` per
+  voice, and a non-commercial voice opens only with a `NonCommercialUse`,
+  made where the user says so (`--non-commercial`, or the window's "Allow
+  non-commercial voices"). `src/models/licence.rs` is shared by the app,
+  build.rs and the tool.
+- **The voice mirror.** The voices download from
+  huggingface.co/ProfDoof101/livecap-sherpa-onnx at a fixed commit
+  (`MIRROR_FILES` in `src/models/catalog.rs`), not the sherpa-onnx release.
+  After the list changes: `cargo run --release --manifest-path
+  tools/voice-catalog/Cargo.toml -- mirror <folder>` downloads and checks
+  every voice and Silero and writes the README with their licences; upload
+  the folder (`hf upload ProfDoof101/livecap-sherpa-onnx <folder> .`), then
+  set `MIRROR_FILES` to the new commit.
 - Measured end to end into BlackHole with Apple Translation: each phrase is
   heard about 1-1.4 s after it ends. A phrase that would be heard more than
   3 s after it was translated is spoken faster (up to 1.25x at 10 s); past
   10 s it is skipped. Lateness counts the audio still queued and the wait for
   the voice. Skipping never cuts off the phrase being heard.
-- In the window (feature/speak-gui): Settings has a "Captions" / "Speak for
+- In the window: Settings has a "Captions" / "Speak for
   me" choice. Speaking settings are kept apart from caption settings. The
   toolbar, the Mac menu bar and the Windows tray menu have Mute, which also
   drops what is queued; Stop finishes only the phrase being heard. A chosen
