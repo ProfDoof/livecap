@@ -59,6 +59,9 @@ Everything runs offline once models are downloaded.
   - Everything uses the static C runtime, because CTranslate2 forces it:
     `+crt-static` in `.cargo/config.toml`, and `tools/windows-static-crt.cmake`
     for the CMake builds (oneDNN would otherwise pick `/MD`).
+  - The same toolchain file forces `tools/windows-espeak-ng.h` into
+    espeak-ng (Piper voices), whose bundled copy does not build with Visual
+    Studio 2026 (MSVC 14.52, on GitHub's runners) otherwise.
   - Ninja, not the Visual Studio generator, which builds llama.cpp's
     vulkan-shaders-gen out of order.
   - A short target folder, because cl.exe fails on paths over 260
