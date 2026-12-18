@@ -891,52 +891,58 @@ impl App {
         if let Some(path) = &self.form.play {
             ui.label(format!("Playing {}", path.display()));
         }
+        let heard = self.heard_options();
+        let into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
+        let (mut more_from, mut more_into) = (None, None);
         let speak = &mut self.form.speak;
         let (mut refresh, mut preview) = (false, false);
         let busy = self.previewing.load(std::sync::atomic::Ordering::Relaxed);
         egui::Grid::new("speak").num_columns(2).show(ui, |ui| {
-            ui.label("Microphone");
+            let label = ui.label("Microphone");
             ui.horizontal(|ui| {
                 let shown = speak.mic.clone().unwrap_or_else(|| "System default".into());
-                egui::ComboBox::from_id_salt("mic").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                let mic = egui::ComboBox::from_id_salt("mic").selected_text(shown).width(200.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut speak.mic, None, "System default");
                     for name in &self.mics {
                         ui.selectable_value(&mut speak.mic, Some(name.clone()), name);
                     }
                 });
-                refresh |= ui.small_button("⟳").on_hover_text("Look for devices again").clicked();
+                mic.response.labelled_by(label.id);
+                refresh |= refresh_button(ui).clicked();
             });
             ui.end_row();
             let label = ui.label("You speak");
-            lang_pick::one(ui, "speak-from", &label, &mut speak.from, &transcribe::heard_languages(), None);
+            more_from = lang_pick::one(ui, "speak-from", &label, &mut speak.from, &heard, heard.is_empty().then_some("Download speech recognition…"));
             ui.end_row();
             let label = ui.label("Speak in");
-            lang_pick::one(ui, "speak-to", &label, &mut speak.to, &Lang::named(), None);
+            more_into = lang_pick::one(ui, "speak-to", &label, &mut speak.to, &into, Some("For more languages…"));
             ui.end_row();
-            ui.label("Engine");
-            engine_choice(ui, "speak-engine", &mut speak.engine);
+            let label = ui.label("Engine");
+            engine_choice(ui, "speak-engine", &mut speak.engine).labelled_by(label.id);
             ui.end_row();
-            ui.label("Voice");
+            let voice_label = ui.label("Voice");
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("voice").selected_text(format!("Voice {}", speak.voice)).show_ui(ui, |ui| {
+                let voice = egui::ComboBox::from_id_salt("voice").selected_text(format!("Voice {}", speak.voice)).show_ui(ui, |ui| {
                     for v in Speaker::all() {
                         ui.selectable_value(&mut speak.voice, v, format!("Voice {v}"));
                     }
                 });
+                voice.response.labelled_by(voice_label.id);
                 preview = ui
                     .add_enabled(!busy, egui::Button::new("▶ Preview"))
                     .on_hover_text("Hear this voice on your own speakers or headphones")
                     .clicked();
             });
             ui.end_row();
-            ui.label("Speak into");
+            let label = ui.label("Speak into");
             let shown = speak.output.clone().unwrap_or_else(|| "Choose…".into());
-            egui::ComboBox::from_id_salt("output").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+            let output = egui::ComboBox::from_id_salt("output").selected_text(shown).width(200.0).show_ui(ui, |ui| {
                 for name in &self.outputs {
                     let label = if speak::is_virtual_mic(name) { format!("{name}  (virtual mic)") } else { name.clone() };
                     ui.selectable_value(&mut speak.output, Some(name.clone()), label);
                 }
             });
+            output.response.labelled_by(label.id);
             ui.end_row();
         });
         if refresh {
@@ -944,6 +950,12 @@ impl App {
         }
         if preview {
             self.preview_voice();
+        }
+        if more_from.is_some() {
+            self.models.reveal("");
+        }
+        if let Some(search) = more_into {
+            self.models.reveal(&search);
         }
         let warn = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(Color32::from_rgb(255, 190, 90)));
         match &self.form.speak.output {
@@ -1003,7 +1015,7 @@ impl App {
 
             ui.separator();
             ui.heading("Translate");
-            let (heard, into) = (self.heard_options(), self.into_options());
+            let (heard, into) = (self.heard_options(), self.into_options(self.form.from.as_ref(), self.form.engine));
             let mut more = None;
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
                 let label = ui.label("Spoken language");
@@ -1105,9 +1117,8 @@ impl App {
     /// The languages the chosen engine can translate the spoken language
     /// into with what is downloaded: any, for TranslateGemma or Apple
     /// Translation; for Opus-MT, those with a model from the spoken language.
-    fn into_options(&self) -> Vec<Lang> {
-        let from = self.form.from.as_ref();
-        let any = match self.form.engine {
+    fn into_options(&self, from: Option<&Lang>, engine: Engine) -> Vec<Lang> {
+        let any = match engine {
             #[cfg(target_os = "macos")]
             Engine::Apple => true,
             Engine::Gemma => self.models.installed().contains(&Model::Gemma),
