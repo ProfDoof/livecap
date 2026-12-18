@@ -15,18 +15,19 @@ Everything runs offline once models are downloaded.
   Python-only, and only the maintainer runs it.
 - **No Docker.** The app needs native audio APIs.
 - **Stacked PRs** with the `gh stack` extension (`gh extension install
-  github/gh-stack`). Bottom to top:
+  github/gh-stack`). Bottom to top, on `main`, which already holds the
+  pipeline, translators and models (once `feature/livecap`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/livecap` | pipeline, translators, models |
   | `feature/gui` | caption window, menu bar, Models panel |
   | `feature/settings` | settings remembered between launches |
   | `feature/packaging` | installers |
 
   Make a change on the lowest branch it belongs to, commit there, then run
-  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Translator
-  fixes belong on `feature/livecap`.
+  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
+  code already on `main` (such as the translators) go on the lowest open
+  branch.
 - **GitHub Actions:** workflows run only on `v*` tags or by hand
   (`workflow_dispatch`), to save Actions minutes. Never add `push` or
   `pull_request` triggers. Builds and installers are made locally.
