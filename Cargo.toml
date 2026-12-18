@@ -74,10 +74,14 @@ homepage = "https://github.com/ProfDoof/livecap"
 before-packaging-command = "cargo build --release"
 out-dir = "target/packages"
 icons = ["packaging/icons/*.png"]
-# The DLLs the Windows build leaves beside livecap.exe (ONNX Runtime and
-# sherpa-onnx, among others) go beside it in the install folder too. On macOS
-# the pattern matches nothing; the dylibs are listed under `macos` instead.
-resources = [{ src = "target/release/*.dll", target = "" }]
+# The DLLs sherpa-onnx's build leaves beside livecap.exe (its own and ONNX
+# Runtime's) go beside it in the install folder too. Named, not `*.dll`, so a
+# stale DLL from another build is not shipped. On macOS the patterns match
+# nothing; the dylibs are listed under `macos` instead.
+resources = [
+    { src = "target/release/onnxruntime*.dll", target = "" },
+    { src = "target/release/sherpa-onnx-*.dll", target = "" },
+]
 
 [package.metadata.packager.macos]
 minimum-system-version = "15.0"
@@ -92,5 +96,6 @@ entitlements = "packaging/entitlements.plist"
 # binary finds these in Contents/Frameworks through an rpath set in build.rs.
 frameworks = ["target/release/libsherpa-onnx-c-api.dylib", "target/release/libonnxruntime.dylib"]
 
-# Windows: the NSIS installer's default installs for the current user, without
-# needing administrator rights.
+# Install for the current user, without needing administrator rights.
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"

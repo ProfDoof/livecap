@@ -1,6 +1,7 @@
 mod audio;
 mod capture;
 mod caption;
+mod folders;
 mod gui;
 mod models;
 mod narrow_path;
@@ -381,41 +382,74 @@ fn detach_own_console() {
     // SAFETY: the buffer is valid for the length given.
     let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
     match sharing {
-        // No console: started detached.
-        0 => redirect_output(),
+        // No console: started detached. A parent may still have given it
+        // pipes or files to write to, which are kept.
+        0 => redirect_output(Inherited::Keep),
         // A console of its own.
         1 => {
             // SAFETY: no arguments; only detaches this process from its console.
             unsafe { FreeConsole() };
-            redirect_output();
+            redirect_output(Inherited::Replace);
         }
         _ => {}
     }
 }
 
-/// Points standard output and error at a log file in the data folder (or
-/// at NUL), for both Rust and the C runtime the C++ libraries print through.
+/// What to do with standard handles the process started with.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inherited {
+    /// Keep those that lead somewhere, such as a parent's pipe.
+    Keep,
+    /// Replace them all: they were the console's, now freed.
+    Replace,
+}
+
+/// Points standard output and error at `livecap.log` in the local data
+/// folder (or at NUL), for both Rust and the C runtime the C++ libraries
+/// print through. The previous launch's log is kept as `livecap.old.log`.
 /// Started detached, they have nowhere to write. After `FreeConsole` they
 /// still hold the freed console's handle values, which Windows can give to
 /// files opened later: a stray log line would then be written into a
 /// download or the settings file.
 #[cfg(windows)]
-fn redirect_output() {
+fn redirect_output(inherited: Inherited) {
     use std::os::windows::io::IntoRawHandle;
-    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
     unsafe extern "C" {
         fn _open_osfhandle(handle: isize, flags: i32) -> i32;
         fn _dup2(from: i32, to: i32) -> i32;
     }
-    let log = directories::ProjectDirs::from("", "", "livecap")
-        .and_then(|dirs| {
-            std::fs::create_dir_all(dirs.data_dir()).ok()?;
-            std::fs::File::create(dirs.data_dir().join("livecap.log")).ok()
+    // SAFETY: GetStdHandle takes a constant; GetFileType takes any handle
+    // value and reports FILE_TYPE_UNKNOWN for one that is not open.
+    let leads_somewhere = |std_handle| unsafe {
+        let handle = GetStdHandle(std_handle);
+        !handle.is_null() && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN
+    };
+    let outputs: Vec<_> = [(STD_OUTPUT_HANDLE, 1), (STD_ERROR_HANDLE, 2)]
+        .into_iter()
+        .filter(|&(std_handle, _)| inherited == Inherited::Replace || !leads_somewhere(std_handle))
+        .collect();
+    if inherited == Inherited::Replace {
+        // SAFETY: a null handle is what a process without a console has.
+        unsafe { SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()) };
+    }
+    if outputs.is_empty() {
+        return;
+    }
+    let log = folders::local_root()
+        .ok()
+        .and_then(|dir| {
+            std::fs::create_dir_all(&dir).ok()?;
+            let path = dir.join("livecap.log");
+            // A copy still running keeps writing to the old one.
+            let _ = std::fs::rename(&path, dir.join("livecap.old.log"));
+            std::fs::File::create(path).ok()
         })
         .or_else(|| std::fs::OpenOptions::new().write(true).open("NUL").ok());
-    // SAFETY: a null handle is what a process without a console has.
-    unsafe { SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()) };
-    for (std_handle, fd) in [(STD_OUTPUT_HANDLE, 1), (STD_ERROR_HANDLE, 2)] {
+    for (std_handle, fd) in outputs {
         let handle = match log.as_ref().map(std::fs::File::try_clone) {
             Some(Ok(file)) => file.into_raw_handle(),
             _ => std::ptr::null_mut(),

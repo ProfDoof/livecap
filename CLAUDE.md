@@ -184,8 +184,15 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   chooses it. UI Automation does not see the menu's items.
 - **Windows console:** livecap is a console program, so its commands print in
   the terminal. Started from the Start menu, the window app sends its output
-  to `livecap.log` in the data folder. Errors at startup are shown in a
-  dialog on both platforms.
+  to `livecap.log` in the local data folder (`%LOCALAPPDATA%\livecap\data`),
+  keeping the previous launch's as `livecap.old.log`; output a parent process
+  captures stays with that parent. Errors at startup are shown in a dialog on
+  both platforms.
+- **Data folders:** models and the log go in the local data
+  folder (`src/folders.rs`), not roaming AppData, which roaming profiles copy
+  to a server at sign-out. Folders left in the roaming one by earlier
+  versions are moved on first use. The window's settings stay in roaming
+  AppData, where eframe keeps them.
   - On Windows 11 24H2 and later, `packaging/livecap.manifest` (embedded by
     build.rs) sets `consoleAllocationPolicy` to `detached`, so Windows gives
     it no console and none flashes up.
