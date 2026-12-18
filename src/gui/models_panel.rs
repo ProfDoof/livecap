@@ -139,6 +139,10 @@ impl ModelsPanel {
         self.installed.contains(&Model::Speech)
     }
 
+    pub fn has_voice(&self) -> bool {
+        self.installed.contains(&Model::Voice)
+    }
+
     fn rescan(&mut self) {
         self.installed = self.store.installed_models().into_iter().collect();
     }

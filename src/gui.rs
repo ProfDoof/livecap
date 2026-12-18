@@ -578,6 +578,11 @@ impl App {
         Ok((Running::Captions(session), languages))
     }
 
+    /// Whether a voice is installed, which "Speak for me" needs.
+    fn can_speak(&self) -> bool {
+        self.models.has_voice()
+    }
+
     fn start_speaking(&self, out: impl Fn(Update) + Send + Sync + 'static) -> Result<(Running, Vec<Lang>)> {
         if self.store.voice().is_err() {
             bail!("download the voice under Models first");
@@ -859,8 +864,12 @@ impl App {
         ui.add_enabled_ui(idle, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.form.mode, Mode::Captions, "Captions");
-                ui.selectable_value(&mut self.form.mode, Mode::Speak, "Speak for me")
-                    .on_hover_text("Translate what you say and speak it into a meeting app's microphone");
+                let can_speak = self.can_speak();
+                ui.add_enabled_ui(can_speak, |ui| {
+                    ui.selectable_value(&mut self.form.mode, Mode::Speak, "Speak for me")
+                        .on_hover_text("Translate what you say and speak it into a meeting app's microphone")
+                        .on_disabled_hover_text("Needs a voice: download one under Models");
+                });
             });
             ui.separator();
         });
@@ -1180,6 +1189,11 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_updates();
         self.models.poll();
+        // Speaking needs a voice: without one (never downloaded, or deleted),
+        // the window shows captions.
+        if self.form.mode == Mode::Speak && self.active.is_none() && !self.can_speak() {
+            self.form.mode = Mode::Captions;
+        }
         #[cfg(target_os = "macos")]
         self.menu_bar(ctx, frame);
         #[cfg(windows)]
