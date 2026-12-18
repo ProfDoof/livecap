@@ -1,0 +1,37 @@
+# Credits
+
+livecap is free software under the GNU General Public License, version 3 or
+(at your option) any later version. See LICENSE. If you use or build on it,
+keep this file: most of what makes livecap work was written by the people
+below.
+
+## Code livecap is built on
+
+| Project | What it does here | Licence |
+|---|---|---|
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (k2-fsa) | Speech recognition, voice activity detection, speech synthesis | Apache-2.0 |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) (Microsoft) | Runs the speech models, through sherpa-onnx | MIT |
+| [CTranslate2](https://github.com/OpenNMT/CTranslate2) (OpenNMT), via [ct2rs](https://github.com/jkawamoto/ctranslate2-rs) | Runs the Opus-MT translation models | MIT |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp), via [llama-cpp-2](https://github.com/utilityai/llama-cpp-rs) | Runs TranslateGemma | MIT, MIT or Apache-2.0 |
+| [egui and eframe](https://github.com/emilk/egui) | The window | MIT or Apache-2.0 |
+| [cpal](https://github.com/RustAudio/cpal) | Microphone, system audio and playback | Apache-2.0 |
+
+Every Rust crate livecap uses carries its own licence, listed in its
+Cargo.toml; `cargo metadata` lists them all. All of them allow use in a
+GPL-3.0 program.
+
+## Models livecap downloads
+
+The models are not part of livecap: the app downloads them from their
+publishers' releases when asked, and each keeps its own licence, which applies
+to you when you use it.
+
+| Model | Made by | Licence |
+|---|---|---|
+| [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), speech recognition | NVIDIA, converted by k2-fsa | CC-BY-4.0 |
+| [Silero VAD](https://github.com/snakers4/silero-vad), finding speech | Silero | MIT |
+| [Opus-MT](https://github.com/Helsinki-NLP/Opus-MT) translation models | Language Technology Research Group, University of Helsinki | CC-BY-4.0 |
+| [TranslateGemma](https://huggingface.co/google/translategemma-12b-it), translation | Google, quantized by mradermacher | Gemma Terms of Use |
+| [Supertonic 3](https://github.com/supertone-inc/supertonic), the voice for speaking translations | Supertone, converted by k2-fsa | OpenRAIL-M |
+
+Apple Translation, used on macOS, is part of the operating system.

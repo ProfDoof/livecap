@@ -1,0 +1,179 @@
+# livecap
+
+On-device live captions and translation of system audio or a microphone, in
+Rust, for macOS (Apple silicon) and Windows. It replaces Transcrybe, a paid
+closed-source Mac app. Latency matters most, then translation quality.
+Everything runs offline once models are downloaded.
+
+## How we work
+
+- **Rust only, with invariants in the types.** Model files are only reachable
+  through values made by checking that they exist, captions are never empty,
+  and 16 kHz audio only comes from the conditioner. Prefer a type that cannot
+  hold a bad value over a runtime check. No Python prototypes. The one Python
+  file, `tools/publish_opus_mt.py`, wraps CTranslate2's converter, which is
+  Python-only, and only the maintainer runs it.
+- **No Docker.** The app needs native audio APIs.
+- **Stacked PRs** with the `gh stack` extension (`gh extension install
+  github/gh-stack`). Bottom to top:
+
+  | Branch | Contents |
+  |---|---|
+  | `feature/livecap` | pipeline, translators, models |
+  | `feature/gui` | caption window, menu bar, Models panel |
+  | `feature/settings` | settings remembered between launches |
+  | `feature/packaging` | installers |
+
+  Make a change on the lowest branch it belongs to, commit there, then run
+  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Translator
+  fixes belong on `feature/livecap`.
+- **GitHub Actions:** workflows run only on `v*` tags or by hand
+  (`workflow_dispatch`), to save Actions minutes. Never add `push` or
+  `pull_request` triggers. Builds and installers are made locally.
+- **No Claude co-author lines** in commits or PR descriptions.
+- **The repository uses SHA-256 object IDs**, as does github.com/ProfDoof/livecap.
+  `actions/checkout` cannot fetch it, so workflows check out with plain git.
+- **Before merging**, the whole stack gets a code review to clean up odd design
+  decisions.
+
+## Building
+
+- **macOS:** `cargo build --release`. build.rs compiles the Swift files in
+  `swift/` (Apple Translation; in the GUI layer, also window and menu bar
+  helpers).
+- **Windows:** run `tools\windows-env.ps1` in PowerShell, then `cargo build
+  --release`. Output goes to `C:\lc` (set `CARGO_TARGET_DIR` first to change
+  it), and `target` becomes a junction to it. You need these installed:
+  - Visual Studio (or its Build Tools), with the "Desktop development with
+    C++" workload, which includes CMake and Ninja
+  - the Vulkan SDK (for llama.cpp's GPU backend)
+  - NuGet (`winget install Microsoft.NuGet`), which ct2rs uses to download MKL
+
+  Intel oneAPI is not needed: ct2rs downloads MKL and builds oneDNN itself. No
+  CUDA, because the PC has an AMD Radeon RX 7900 XT with 20 GB. The script
+  explains each setting; in short:
+  - Everything uses the static C runtime, because CTranslate2 forces it:
+    `+crt-static` in `.cargo/config.toml`, and `tools/windows-static-crt.cmake`
+    for the CMake builds (oneDNN would otherwise pick `/MD`).
+  - Ninja, not the Visual Studio generator, which builds llama.cpp's
+    vulkan-shaders-gen out of order.
+  - A short target folder, because cl.exe fails on paths over 260
+    characters, with `target` a junction to it, because the packager takes
+    the DLLs from `target/release`. These do not work: building in the
+    repository through a `subst` drive (Cargo resolves it to the long path),
+    and Cargo's `build-dir` (sherpa-onnx copies its DLLs next to its build
+    folder, not into `target/release`).
+  - No Intel OpenMP: ct2rs 0.12 cannot link it with MSVC, so MKL runs one
+    thread per translator. Opus-MT is still as fast as on the Mac (big: 50–130 ms).
+- **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
+  SentencePiece bundle different protobuf versions, which clash when both are
+  static. build.rs adds an `@executable_path` rpath for the dylibs.
+- **Installers** (packaging layer): `cargo install cargo-packager --locked`,
+  then:
+  - macOS: `cargo packager --release --formats dmg`
+  - Windows: `cargo packager --release --formats nsis`
+
+  The Mac app is ad-hoc signed with the hardened runtime, so
+  `packaging/entitlements.plist` must disable library validation and allow
+  audio input.
+
+## Models
+
+`livecap models list | add | remove` takes these names:
+
+- `speech`: Parakeet TDT 0.6B v3 and Silero VAD
+- `translategemma`: 8.4 GB
+- Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
+
+`livecap models add --pack es,fr` adds language packs: speech recognition,
+and Opus-MT between English and each language both ways (big where there is
+one; into English only from the languages Parakeet hears).
+
+The GUI's Models section does the same.
+
+- Opus-MT models are pre-converted (int8) at
+  huggingface.co/ProfDoof101/livecap-opus-mt-ct2: 156 models, with a
+  `catalog.json` giving each file's size and SHA-256. The pairs are English
+  into every single language, and into English from the 25 languages Parakeet
+  hears.
+- `uv run tools/publish_opus_mt.py convert`, then `upload
+  ProfDoof101/livecap-opus-mt-ct2`, rebuilds and republishes them.
+  Conversions must run in separate processes; threads break PyTorch's model
+  loading.
+- When Helsinki-NLP updates models: `check <repo>` lists those new or changed
+  since they were published, `convert --changed <repo>` converts only those,
+  and `upload` merges them into the published catalog. `catalog.json` records
+  each model's source commit, and a model counts as changed only when a file
+  its conversion reads does (not its model card). The "Opus-MT models"
+  workflow (by hand, a dry run unless "Convert and upload" is ticked) does
+  this on Linux; uploading needs the `HF_TOKEN` repository secret.
+- Some models write several languages and need a target token, such as
+  `>>por<<`. The token comes from `TARGET_TOKENS` in `src/translate/opus_mt.rs`,
+  and the Python script keeps a copy of that table: change both together.
+- Downloads go to a staging folder, are checked against their SHA-256, and are
+  only then moved into place. Stopped downloads resume with HTTP range
+  requests.
+- Fixed models come from Hugging Face URLs pinned to a commit
+  (`resolve/<sha>/...`), never `main` or a GitHub release asset: sherpa-onnx
+  replaced its Parakeet archive in place on 2026-12-14, which broke the pinned
+  SHA-256. Files with no Hugging Face copy from their makers (Silero VAD) are
+  mirrored at huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same
+  way.
+
+## Translation engines and defaults
+
+Speed for one sentence into one language, on an M5 MacBook and on Windows
+(Radeon RX 7900 XT; Opus-MT on the CPU, one thread):
+
+| Engine | Mac | Windows | Quality |
+|---|---|---|---|
+| Opus-MT base | 30–120 ms | 30–60 ms | literal |
+| Opus-MT big | 80–245 ms | 50–130 ms | much better, still literal on idioms |
+| Apple Translation | 0.3–1.5 s | — | good on idioms; macOS 26+ |
+| TranslateGemma 12B | 1.1–2.4 s | 0.5–1.6 s | best; handles idioms; limited by memory bandwidth on the Mac |
+
+Speech recognition adds about 400 ms after a phrase ends on either: 300 ms of
+silence to end the phrase, then about 100 ms to decode. DirectML is no faster
+than the CPU for Parakeet.
+
+The defaults: Opus-MT big translates partials (speech still in progress). For
+finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
+
+## Lessons learned
+
+- **Apple Translation** deadlocks if the main thread blocks on it. On macOS
+  the command line runs on a spawned thread and the main thread calls
+  `dispatchMain()`.
+- **Parakeet and short phrases:** Parakeet cannot be told the language, and
+  under about 1.5 s of audio it often guesses English or hears nothing, more
+  so in noise. Each phrase is decoded after the last 2 s of earlier speech,
+  keeping only the words that start after it. On unscripted Spanish
+  (CIEMPIESS) with steady noise, English captions fell from 15 to 2 with the
+  same word error rate. Noise removal before recognition (GTCRN, DPDFNet) made
+  word error worse in every noisy test, so it is not used.
+- **Non-ASCII paths on Windows:** SentencePiece and CTranslate2 open files by
+  narrow string in the ANSI code page, so Opus-MT failed in a models folder
+  whose name is outside it (tested with Cyrillic, code page 1252). Opus-MT
+  gets the 8.3 short path instead. sherpa-onnx and llama.cpp were fine.
+- **TranslateGemma:** the llama.cpp model must be freed before exit. A leaked
+  model aborts during Metal cleanup (GGML_ASSERT rsets).
+- **macOS window, in the GUI layer:**
+  - The app is a menu bar (accessory) app, so it can follow the user across
+    Spaces.
+  - A Spaces change only takes effect when the window is re-ordered
+    (orderOut, then orderFrontRegardless).
+  - Work other than drawing belongs in eframe's `logic()`, because `ui()` is
+    skipped while the window is on another Space.
+- **Product decisions (macOS):**
+  - It shows on one Space by default, with a setting for every Space.
+  - The window is hidden unless captions are running or settings are open.
+  - The close button stops captions and hides the window; Quit is in the menu
+    bar.
+
+## Open work
+
+- Live microphone capture has not been tested on Windows (system audio has,
+  through WASAPI loopback).
+- A Windows tray icon. Until then the window stays visible, and closing it
+  quits.
+- A code review of the stack before merging.
