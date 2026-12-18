@@ -53,7 +53,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      # No build cache: a restored one keeps the record that sherpa-onnx's
+      # build script ran, but not the library it copied next to the binary,
+      # so linking fails. Installers come from clean builds.
 
       # llama.cpp's Vulkan backend, used by TranslateGemma on Windows.
       - name: Install the Vulkan SDK
@@ -65,9 +67,19 @@ jobs:
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked
 
+      # Build scripts download prebuilt libraries (sherpa-onnx; on Windows,
+      # MKL from nuget.org, over 1 GB, whose connection sometimes drops), so
+      # the build gets three tries. A try redoes only what failed. The
+      # packager's own cargo build then finds everything built.
       - name: Build the installer
         if: runner.os != 'Windows'
-        run: cargo packager --release --formats ${{ matrix.format }}
+        run: |
+          for try in 1 2 3; do
+            cargo build --release && break
+            [ "$try" = 3 ] && exit 1
+            echo "::warning::Build failed; trying again"
+          done
+          cargo packager --release --formats ${{ matrix.format }}
 
       # The setup script (Ninja, the static C runtime, a short build folder;
       # see it for why) changes this shell only, so the build runs in the
@@ -78,6 +90,12 @@ jobs:
         shell: pwsh
         run: |
           tools\windows-env.ps1
+          foreach ($try in 1..3) {
+            cargo build --release
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($try -eq 3) { exit 1 }
+            Write-Output "::warning::Build failed; trying again"
+          }
           cargo packager --release --formats ${{ matrix.format }}
 
       - uses: actions/upload-artifact@v7

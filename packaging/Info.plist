@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into the Info.plist cargo-packager writes for livecap.app. -->
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>livecap captions what your microphone hears, on this Mac.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>livecap captions what your Mac is playing, on this Mac.</string>
+</dict>
+</plist>

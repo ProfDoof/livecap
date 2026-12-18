@@ -48,11 +48,54 @@ ct2rs = { version = "0.12.0", default-features = false, features = ["mkl", "dnnl
 # Vulkan runs on AMD GPUs without ROCm (needs the Vulkan SDK to build). No
 # OpenMP here: the model runs on the GPU, and MKL already brings Intel's OpenMP.
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }
-# Short (8.3) paths for libraries that open files by narrow string (see opus_mt.rs),
-# and showing and hiding the window from the tray icon (see gui.rs).
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+# Short (8.3) paths for libraries that open files by narrow string (see
+# opus_mt.rs), letting go of the console window when the app is started as a
+# GUI, showing startup errors in a dialog (see main.rs and gui.rs), and showing
+# and hiding the window from the tray icon (see gui.rs).
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 # The notification area (tray) icon and its menu, standing in for the macOS
 # menu bar icon.
 tray-icon = { version = "0.28.0", default-features = false }
 # To reach the native window for showing and hiding it (see gui.rs).
 raw-window-handle = "0.6.2"
+
+# Installers, built by cargo-packager (`cargo install cargo-packager --locked`):
+#   macOS:   cargo packager --release --formats dmg    (also makes livecap.app)
+#   Windows: cargo packager --release --formats nsis   (after tools\windows-env.ps1)
+# They land in target/packages. Models are not included; the app downloads them.
+[package.metadata.packager]
+product-name = "livecap"
+identifier = "io.github.profdoof.livecap"
+# Shown as the publisher in Windows' installed-apps list; the default, the
+# identifier's second part, would be "github".
+publisher = "ProfDoof"
+description = "Live captions and translation, on-device"
+homepage = "https://github.com/ProfDoof/livecap"
+before-packaging-command = "cargo build --release"
+out-dir = "target/packages"
+icons = ["packaging/icons/*.png"]
+# The DLLs sherpa-onnx's build leaves beside livecap.exe (its own and ONNX
+# Runtime's) go beside it in the install folder too. Named, not `*.dll`, so a
+# stale DLL from another build is not shipped. On macOS the patterns match
+# nothing; the dylibs are listed under `macos` instead.
+resources = [
+    { src = "target/release/onnxruntime*.dll", target = "" },
+    { src = "target/release/sherpa-onnx-*.dll", target = "" },
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "15.0"
+# A menu bar app: no Dock icon (LSUIElement).
+background-app = true
+# Ad-hoc signed: enough for your own Macs. The first launch needs
+# right-click > Open, or System Settings > Privacy & Security > Open Anyway.
+signing-identity = "-"
+info-plist-path = "packaging/Info.plist"
+entitlements = "packaging/entitlements.plist"
+# sherpa-onnx is linked as a shared library (see the dependency above). The
+# binary finds these in Contents/Frameworks through an rpath set in build.rs.
+frameworks = ["target/release/libsherpa-onnx-c-api.dylib", "target/release/libonnxruntime.dylib"]
+
+# Install for the current user, without needing administrator rights.
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"

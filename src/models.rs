@@ -101,15 +101,12 @@ pub struct OpusMtModel {
 }
 
 impl ModelStore {
-    /// `dir`, or the platform's data folder (`~/Library/Application Support/livecap/models`,
-    /// `%APPDATA%\livecap\data\models`).
+    /// `dir`, or `models` in the local data folder (`~/Library/Application
+    /// Support/livecap/models`, `%LOCALAPPDATA%\livecap\data\models`).
     pub fn new(dir: Option<PathBuf>) -> Result<Self> {
         let root = match dir {
             Some(dir) => dir,
-            None => directories::ProjectDirs::from("", "", "livecap")
-                .context("could not find a data folder for this user")?
-                .data_dir()
-                .join("models"),
+            None => crate::folders::local("models")?,
         };
         Ok(Self { root })
     }

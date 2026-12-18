@@ -1,6 +1,7 @@
 mod audio;
 mod capture;
 mod caption;
+mod folders;
 mod gui;
 mod models;
 mod narrow_path;
@@ -11,7 +12,7 @@ mod translate;
 
 use std::collections::BTreeMap;
 use std::num::{NonZeroU16, NonZeroU64};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -214,7 +215,10 @@ fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
 }
 
 fn main() -> std::process::ExitCode {
-    let Cli { models_dir, gui, command } = parse_cli();
+    // Finder may launch an app it has just let through Gatekeeper with a
+    // `-psn_0_…` process serial number argument, which would fail parsing.
+    let args = std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_"));
+    let Cli { models_dir, gui, command } = parse_cli(args);
     // The window needs the main thread. On macOS its event loop also runs
     // the main dispatch queue, which Apple's Translation framework relies on.
     let gui = match command {
@@ -222,17 +226,25 @@ fn main() -> std::process::ExitCode {
         Some(Command::Gui(args)) => args,
         Some(Command::Cli(command)) => return run_cli(models_dir, command),
     };
+    #[cfg(windows)]
+    detach_own_console();
     let GuiArgs { play, translate } = gui;
     let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.overrides(), play));
+    // Started from Finder or the Start menu, there is no terminal to see it.
+    if let Err(e) = &result
+        && !std::io::stderr().is_terminal()
+    {
+        gui::show_error(&format!("{e:#}"));
+    }
     std::process::ExitCode::from(report(result) as u8)
 }
 
 /// Parses the command line. The window's own options, such as `--to`, are
 /// refused before a terminal command; `--models-dir` is for every command
 /// and may go before or after it.
-fn parse_cli() -> Cli {
+fn parse_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Cli {
     use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
-    let mut matches = Cli::command().get_matches();
+    let mut matches = Cli::command().get_matches_from(args);
     if let Some((name, _)) = matches.subcommand()
         && name != "gui"
     {
@@ -350,6 +362,106 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
                 println!("Deleted {model}");
             }
             Ok(())
+        }
+    }
+}
+
+/// livecap is a console program, so that its commands can print. Started
+/// from the Start menu or Explorer:
+/// - On Windows 11 24H2 and later, its manifest (packaging/livecap.manifest)
+///   keeps Windows from giving it a console at all, so none flashes up. Its
+///   output then goes nowhere, so it is sent to the log instead.
+/// - On older Windows it gets a console window of its own, which the caption
+///   window lets go of, closing it.
+///
+/// A console it shares, such as the terminal it was typed into, is left alone.
+#[cfg(windows)]
+fn detach_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut processes = [0u32; 2];
+    // SAFETY: the buffer is valid for the length given.
+    let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    match sharing {
+        // No console: started detached. A parent may still have given it
+        // pipes or files to write to, which are kept.
+        0 => redirect_output(Inherited::Keep),
+        // A console of its own.
+        1 => {
+            // SAFETY: no arguments; only detaches this process from its console.
+            unsafe { FreeConsole() };
+            redirect_output(Inherited::Replace);
+        }
+        _ => {}
+    }
+}
+
+/// What to do with standard handles the process started with.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inherited {
+    /// Keep those that lead somewhere, such as a parent's pipe.
+    Keep,
+    /// Replace them all: they were the console's, now freed.
+    Replace,
+}
+
+/// Points standard output and error at `livecap.log` in the local data
+/// folder (or at NUL), for both Rust and the C runtime the C++ libraries
+/// print through. The previous launch's log is kept as `livecap.old.log`.
+/// Started detached, they have nowhere to write. After `FreeConsole` they
+/// still hold the freed console's handle values, which Windows can give to
+/// files opened later: a stray log line would then be written into a
+/// download or the settings file.
+#[cfg(windows)]
+fn redirect_output(inherited: Inherited) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    unsafe extern "C" {
+        fn _open_osfhandle(handle: isize, flags: i32) -> i32;
+        fn _dup2(from: i32, to: i32) -> i32;
+    }
+    // SAFETY: GetStdHandle takes a constant; GetFileType takes any handle
+    // value and reports FILE_TYPE_UNKNOWN for one that is not open.
+    let leads_somewhere = |std_handle| unsafe {
+        let handle = GetStdHandle(std_handle);
+        !handle.is_null() && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN
+    };
+    let outputs: Vec<_> = [(STD_OUTPUT_HANDLE, 1), (STD_ERROR_HANDLE, 2)]
+        .into_iter()
+        .filter(|&(std_handle, _)| inherited == Inherited::Replace || !leads_somewhere(std_handle))
+        .collect();
+    if inherited == Inherited::Replace {
+        // SAFETY: a null handle is what a process without a console has.
+        unsafe { SetStdHandle(STD_INPUT_HANDLE, std::ptr::null_mut()) };
+    }
+    if outputs.is_empty() {
+        return;
+    }
+    let log = folders::local_root()
+        .ok()
+        .and_then(|dir| {
+            std::fs::create_dir_all(&dir).ok()?;
+            let path = dir.join("livecap.log");
+            // A copy still running keeps writing to the old one.
+            let _ = std::fs::rename(&path, dir.join("livecap.old.log"));
+            std::fs::File::create(path).ok()
+        })
+        .or_else(|| std::fs::OpenOptions::new().write(true).open("NUL").ok());
+    for (std_handle, fd) in outputs {
+        let handle = match log.as_ref().map(std::fs::File::try_clone) {
+            Some(Ok(file)) => file.into_raw_handle(),
+            _ => std::ptr::null_mut(),
+        };
+        // SAFETY: `handle` is open and stays open: the C runtime owns it once
+        // `_open_osfhandle` succeeds, and it is never closed.
+        unsafe {
+            SetStdHandle(std_handle, handle);
+            let crt = if handle.is_null() { -1 } else { _open_osfhandle(handle as isize, 0) };
+            if crt >= 0 {
+                _dup2(crt, fd);
+            }
         }
     }
 }

@@ -118,3 +118,19 @@ public func livecapMenuBarInstall(_ callback: @escaping @convention(c) (Int32) -
 public func livecapMenuBarUpdate(_ running: Bool, _ allSpaces: Bool) {
     menuBar?.update(running: running, allSpaces: allSpaces)
 }
+
+/// Shows an error in a dialog and waits for it to be dismissed: for errors
+/// when there is no terminal to print them to, as when started from Finder.
+@_cdecl("livecap_show_error")
+public func livecapShowError(_ message: UnsafePointer<CChar>) {
+    let alert = NSAlert()
+    alert.alertStyle = .critical
+    alert.messageText = "livecap could not start"
+    alert.informativeText = String(cString: message)
+    // A process that never opened its window may not be allowed any yet.
+    if NSApplication.shared.activationPolicy() == .prohibited {
+        NSApplication.shared.setActivationPolicy(.accessory)
+    }
+    NSApplication.shared.activate(ignoringOtherApps: true)
+    alert.runModal()
+}

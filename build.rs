@@ -1,9 +1,19 @@
 //! On macOS, compiles the Swift files in swift/ into a static library and
 //! links it, along with the Swift runtime and the Apple frameworks they use.
+//! On Windows, embeds the application manifest.
 
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
+
+/// On Windows, embeds packaging/livecap.manifest in the executable (not in
+/// test binaries, which need no window).
+fn embed_manifest() {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("packaging/livecap.manifest");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+}
 
 /// Oldest macOS the Swift code is built for. Translation itself needs 26, which
 /// the Swift code checks at run time.
@@ -13,6 +23,9 @@ const SWIFT_FILES: &[&str] = &["swift/AppleTranslation.swift", "swift/Window.swi
 
 fn main() {
     println!("cargo:rerun-if-changed=swift");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        embed_manifest();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -56,6 +69,8 @@ fn main() {
     // copies the dylibs next to the binary; a dependency's own rpath setting does
     // not carry over to our binary, so look beside the executable.
     println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
+    // Inside livecap.app, the packager puts them in Contents/Frameworks.
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
 }
 
 fn output(args: &[&str]) -> String {

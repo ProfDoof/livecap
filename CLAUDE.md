@@ -16,12 +16,12 @@ Everything runs offline once models are downloaded.
 - **No Docker.** The app needs native audio APIs.
 - **Stacked PRs** with the `gh stack` extension (`gh extension install
   github/gh-stack`). Bottom to top, on `main`, which already holds the
-  pipeline, translators and models (once `feature/livecap`) and the caption
-  window, menu bar and tray icon (once `feature/gui`):
+  pipeline, translators and models (once `feature/livecap`), the caption
+  window, menu bar and tray icon (once `feature/gui`), and saved settings
+  (once `feature/settings`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/settings` | settings remembered between launches |
   | `feature/packaging` | installers |
 
   Make a change on the lowest branch it belongs to, commit there, then run
@@ -72,7 +72,9 @@ Everything runs offline once models are downloaded.
 - **Installers** (packaging layer): `cargo install cargo-packager --locked`,
   then:
   - macOS: `cargo packager --release --formats dmg`
-  - Windows: `cargo packager --release --formats nsis`
+  - Windows: `tools\windows-env.ps1`, then `cargo packager --release
+    --formats nsis`. The installer lands in `C:\lc\packages` (through the
+    `target` junction, `target\packages`).
 
   The Mac app is ad-hoc signed with the hardened runtime, so
   `packaging/entitlements.plist` must disable library validation and allow
@@ -180,6 +182,24 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   `lParam`. A right click opens the menu; `MN_GETHMENU` on the menu window
   gives its items, and `WM_COMMAND` with an item's ID to the tray window
   chooses it. UI Automation does not see the menu's items.
+- **Windows console:** livecap is a console program, so its commands print in
+  the terminal. Started from the Start menu, the window app sends its output
+  to `livecap.log` in the local data folder (`%LOCALAPPDATA%\livecap\data`),
+  keeping the previous launch's as `livecap.old.log`; output a parent process
+  captures stays with that parent. Errors at startup are shown in a dialog on
+  both platforms.
+- **Data folders:** models and the log go in the local data
+  folder (`src/folders.rs`), not roaming AppData, which roaming profiles copy
+  to a server at sign-out. Folders left in the roaming one by earlier
+  versions are moved on first use. The window's settings stay in roaming
+  AppData, where eframe keeps them.
+  - On Windows 11 24H2 and later, `packaging/livecap.manifest` (embedded by
+    build.rs) sets `consoleAllocationPolicy` to `detached`, so Windows gives
+    it no console and none flashes up.
+  - Older Windows gives it a console, which it frees, so a console flashes
+    briefly. Freed console handles would otherwise be reused by files opened
+    later. The C runtimes inside the sherpa-onnx and ONNX Runtime DLLs keep
+    the freed handles, so a line they print there could still land in a file.
 - **Product decisions:**
   - (macOS) It shows on one Space by default, with a setting for every Space.
   - The window is hidden unless captions are running or settings are open.
@@ -191,4 +211,6 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 
 - Live microphone capture has not been tested on Windows (system audio has,
   through WASAPI loopback).
-- A code review of the stack before merging.
+- Non-ASCII model folders on Windows work where 8.3 short names exist (see
+  Lessons learned). On a volume without them, Opus-MT would still fail in a
+  folder outside the ANSI code page.
