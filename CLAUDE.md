@@ -25,7 +25,7 @@ Everything runs offline once models are downloaded.
   | Branch | Contents |
   |---|---|
   | `feature/speak-gui` | Speak for me in the window |
-  | `feature/voice-catalog` | Piper and macOS voices typed by their licences, Models window |
+  | `feature/voice-catalog` | Piper and macOS voices typed by their licences, Models page |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -91,21 +91,15 @@ Everything runs offline once models are downloaded.
 - `translategemma`: 8.4 GB
 - Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
 
-The window's Models window (Settings > Open Models…, or Models… in the Mac
-menu bar) does the same, in three tabs: Transcription, Translation and Speech.
-Each row shows the licence and what it allows; non-commercial voices show only
-once the user ticks "Show non-commercial voices" (the same saved setting as
-"Allow non-commercial voices"). It is a second native window (an egui
-immediate viewport) drawn from `logic()`, so it works while the caption window
-is hidden. It takes the caption window's level (always on top when that
-setting is on), or it would always sit behind it, and is raised when opened.
-Its place and size are saved (`livecap.models_window`) and restored only if
-at least 80 points of its title bar land on a connected display
-(`gui/placement.rs`: `NSScreen` work areas on macOS, `MonitorFromRect` on
-Windows, untested there so far); otherwise it opens at the default place.
-eframe handles the caption window itself: it shrinks the size to the largest
-display, and on macOS drops a saved position whose top-left corner is on no
-display (on Windows it moves it onto one).
+The window's Models page (Settings > Open Models…, Models… in the Mac menu
+bar or the tray menu) does the same, in three tabs: Transcription,
+Translation and Speech. Each row shows the licence and what it allows;
+non-commercial voices show only once the user ticks "Show non-commercial
+voices" (the same saved setting as "Allow non-commercial voices"). It takes
+the caption window's place, with ← Back (or Esc), rather than being a window
+of its own: eframe 0.38 gives AccessKit, and so screen readers, only the first
+window (upstream fix not yet merged: emilk/egui#8810), and a separate Models
+window was empty to them. Opening it shows the caption window if hidden.
 
 `livecap models add --pack es,fr` adds language packs: speech recognition,
 and Opus-MT between English and each language both ways (big where there is

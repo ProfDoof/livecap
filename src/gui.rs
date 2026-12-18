@@ -5,8 +5,7 @@
 //! into a virtual microphone, showing what was heard and said.
 
 mod lang_pick;
-mod models_window;
-mod placement;
+mod models_page;
 
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
@@ -25,7 +24,7 @@ use crate::speak::{self, SpeakSession, Speaker, VoiceChoice};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
-use models_window::{ModelsWindow, Request, Setup, SetupOutcome, Shared, Tab};
+use models_page::{ModelsPage, Request, Setup, SetupOutcome, Shared, Tab};
 
 /// How many settled lines to keep on screen and in memory.
 const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
@@ -89,8 +88,6 @@ pub fn run(store: ModelStore, overrides: TranslateOverrides, play: Option<PathBu
 /// cannot be read as makes those settings fall back to defaults.
 const FORM_KEY: &str = "livecap.form";
 const LOOK_KEY: &str = "livecap.look";
-/// Where the Models window was.
-const MODELS_KEY: &str = "livecap.models_window";
 
 /// What the window does when started.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -439,7 +436,7 @@ struct App {
     /// can still be saved, until the next session starts.
     recent: Option<Arc<Recent>>,
     show_settings: bool,
-    models: ModelsWindow,
+    models: ModelsPage,
     /// The first launch's choice of language packs, shown in place of the
     /// captions until speech recognition is installed or it is skipped.
     setup: Option<Setup>,
@@ -487,11 +484,7 @@ impl App {
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
         }
         let autostart = form.play.is_some();
-        let models = ModelsWindow::new(
-            store.clone(),
-            &cc.egui_ctx,
-            cc.storage.and_then(|s| eframe::get_value::<Option<placement::Placement>>(s, MODELS_KEY)).flatten(),
-        );
+        let models = ModelsPage::new(store.clone(), &cc.egui_ctx);
         let mut app = Self {
             setup: (!models.has_speech()).then(Setup::new),
             models,
@@ -583,7 +576,7 @@ impl App {
         }
         if !self.models.has_speech() {
             self.open_models();
-            return self.messages.push("Download speech recognition in the Models window first.".into());
+            return self.messages.push("Download speech recognition under Models first.".into());
         }
         let (tx, updates) = unbounded();
         let repaint = ctx.clone();
@@ -839,6 +832,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.stop();
             self.show_settings = false;
+            self.models.open = false;
         }
         let all = self.look.all_spaces;
         if self.spaces_applied != Some(all) {
@@ -857,7 +851,7 @@ impl App {
         }
         // With the menu bar icon to bring it back, the window only needs to be
         // seen while there are captions to show or settings to change.
-        let wanted = self.active.is_some() || self.show_settings;
+        let wanted = self.active.is_some() || self.show_settings || self.models.open;
         if self.window_shown != Some(wanted) {
             macos::set_shown(frame, wanted);
             self.window_shown = Some(wanted);
@@ -883,12 +877,7 @@ impl App {
                 TrayAction::Settings => self.show_settings = true,
                 TrayAction::SaveRecording => self.save_recording(),
                 TrayAction::ToggleMute => self.toggle_mute(),
-                // The Models window is drawn in the main window's frames, which
-                // a hidden window does not get, so settings open behind it.
-                TrayAction::Models => {
-                    self.show_settings = true;
-                    self.open_models();
-                }
+                TrayAction::Models => self.open_models(),
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -901,6 +890,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.stop();
             self.show_settings = false;
+            self.models.open = false;
         }
         let shown = MenuState {
             running: self.active.as_ref().is_some_and(|a| a.status.is_running()),
@@ -915,7 +905,7 @@ impl App {
         }
         // With the tray icon to bring it back, the window only needs to be
         // seen while there are captions to show or settings to change.
-        let wanted = self.active.is_some() || self.show_settings;
+        let wanted = self.active.is_some() || self.show_settings || self.models.open;
         if self.window_shown != Some(wanted) {
             windows::set_shown(wanted);
             self.window_shown = Some(wanted);
@@ -983,7 +973,7 @@ impl App {
                 ui.add_enabled_ui(can_speak, |ui| {
                     ui.selectable_value(&mut self.form.mode, Mode::Speak, "Speak for me")
                         .on_hover_text("Translate what you say and speak it into a meeting app's microphone")
-                        .on_disabled_hover_text("Needs a voice: download one in the Models window, under Speech");
+                        .on_disabled_hover_text("Needs a voice: download one under Models, in Speech");
                 });
             });
             ui.separator();
@@ -1221,7 +1211,7 @@ impl App {
         }
     }
 
-    /// Opens the Models window on the tab that matters most now.
+    /// Opens the Models page on the tab that matters most now.
     fn open_models(&mut self) {
         let speaking = self.form.mode == Mode::Speak;
         let tab = if !self.models.has_speech() {
@@ -1364,7 +1354,6 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, FORM_KEY, &self.form.to_save(&self.loaded, &self.launched));
         eframe::set_value(storage, LOOK_KEY, &self.look);
-        eframe::set_value(storage, MODELS_KEY, &self.models.placement());
     }
 
     /// See-through: the panels paint their own, adjustable background.
@@ -1382,22 +1371,6 @@ impl eframe::App for App {
         // the window shows captions.
         if self.form.mode == Mode::Speak && self.active.is_none() && !self.can_speak() {
             self.form.mode = Mode::Captions;
-        }
-        // The Models window is drawn here rather than in `ui`, which is
-        // skipped while the caption window is hidden or on another Space.
-        let shared = Shared {
-            non_commercial: &mut self.form.non_commercial,
-            voice: &mut self.form.speak.voice,
-            speak_to: &mut self.form.speak.to,
-            system_voices: &self.system_voices,
-            running: self.active.is_some(),
-            always_on_top: self.look.always_on_top,
-            previewing: self.previewing.load(std::sync::atomic::Ordering::Relaxed),
-        };
-        for request in self.models.show(ctx, shared) {
-            match request {
-                Request::Preview(voice, lang) => self.preview(voice, lang),
-            }
         }
         #[cfg(target_os = "macos")]
         self.menu_bar(ctx, frame);
@@ -1430,6 +1403,24 @@ impl eframe::App for App {
                         // Not downloaded, so Opus-MT, which the packs bring.
                         self.form.engine = Engine::OpusMt;
                     }
+                }
+            }
+            return;
+        }
+        if self.models.open {
+            let shared = Shared {
+                non_commercial: &mut self.form.non_commercial,
+                voice: &mut self.form.speak.voice,
+                speak_to: &mut self.form.speak.to,
+                system_voices: &self.system_voices,
+                running: self.active.is_some(),
+                previewing: self.previewing.load(std::sync::atomic::Ordering::Relaxed),
+            };
+            let frame = egui::Frame::new().fill(Color32::from_black_alpha(alpha.max(200)));
+            let requests = egui::CentralPanel::no_frame().frame(frame).show(ui, |ui| self.models.show(ui, shared)).inner;
+            for request in requests {
+                match request {
+                    Request::Preview(voice, lang) => self.preview(voice, lang),
                 }
             }
             return;

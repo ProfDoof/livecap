@@ -1,8 +1,10 @@
-//! The Models window: what is installed, what can be downloaded, and
-//! downloads in progress, in three tabs: Transcription, Translation and
-//! Speech. Downloads run on their own threads and keep going while captions
-//! run or the window is closed. Also the first launch's choice of language
-//! packs (see [`Setup`]), drawn in the caption window.
+//! The Models page: what is installed, what can be downloaded, and downloads
+//! in progress, in three tabs: Transcription, Translation and Speech. It
+//! takes the caption window's place while open, rather than being a window
+//! of its own, which screen readers could not read (eframe 0.38 gives
+//! AccessKit to the first window only). Downloads run on their own threads
+//! and keep going while captions run or the page is closed. Also the first
+//! launch's choice of language packs (see [`Setup`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -12,7 +14,6 @@ use std::thread;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
-use super::placement::Placement;
 use crate::models::{Cancelled, Catalog, Licence, Model, ModelStore, Offer, OpusPair, OpusSize, PiperEntry, Progress, Terms};
 use crate::speak::VoiceChoice;
 use crate::translate::Lang;
@@ -30,16 +31,8 @@ pub enum Tab {
     Speech,
 }
 
-pub struct ModelsWindow {
+pub struct ModelsPage {
     pub open: bool,
-    /// Where the window last was, saved with the settings.
-    placement: Option<Placement>,
-    /// Where it opens this time: the saved place if it is still on a
-    /// display, or `None` for the system's default. Fixed while open, as egui
-    /// moves the window whenever its builder changes.
-    opened_at: Option<Placement>,
-    /// Bring the window to the front on the next frame.
-    raise: bool,
     tab: Tab,
     /// The Translation tab's languages, as typed.
     from: String,
@@ -58,7 +51,7 @@ pub struct ModelsWindow {
     received: Receiver<Event>,
 }
 
-/// What the rest of the app lends the window while it draws.
+/// What the rest of the app lends the page while it draws.
 pub struct Shared<'a> {
     /// The user's word that they use livecap only non-commercially.
     pub non_commercial: &'a mut bool,
@@ -69,14 +62,11 @@ pub struct Shared<'a> {
     pub system_voices: &'a [VoiceChoice],
     /// A session is running, so models cannot be deleted.
     pub running: bool,
-    /// The caption window keeps on top of others, so this window must too,
-    /// or it would always be behind it.
-    pub always_on_top: bool,
     /// A voice preview is playing.
     pub previewing: bool,
 }
 
-/// What the window asks the app to do.
+/// What the page asks the app to do.
 pub enum Request {
     Preview(VoiceChoice, Lang),
 }
@@ -148,16 +138,13 @@ struct LicenceNote {
     hover: Option<String>,
 }
 
-impl ModelsWindow {
+impl ModelsPage {
     /// Shows what is installed and the saved list at once, and fetches the
     /// latest list in the background.
-    pub fn new(store: ModelStore, ctx: &egui::Context, placement: Option<Placement>) -> Self {
+    pub fn new(store: ModelStore, ctx: &egui::Context) -> Self {
         let (events, received) = unbounded();
         let mut window = Self {
             open: false,
-            placement,
-            opened_at: None,
-            raise: false,
             tab: Tab::Transcription,
             from: String::new(),
             to: String::new(),
@@ -180,23 +167,14 @@ impl ModelsWindow {
         window
     }
 
-    /// Opens on `tab`, with the languages in use, in front of other windows.
+    /// Opens on `tab`, with the languages in use.
     pub fn open_at(&mut self, tab: Tab, from: Option<&Lang>, to: &str, voice_lang: Option<&Lang>) {
-        if !self.open {
-            self.opened_at = self.placement.and_then(Placement::on_screen);
-        }
         let code = |lang: Option<&Lang>| lang.map(Lang::to_string).unwrap_or_default();
         self.open = true;
-        self.raise = true;
         self.tab = tab;
         self.from = code(from);
         self.to = to.trim().to_owned();
         self.voice_lang = code(voice_lang);
-    }
-
-    /// Where the window last was, to save.
-    pub fn placement(&self) -> Option<Placement> {
-        self.placement
     }
 
     pub fn installed(&self) -> &BTreeSet<Model> {
@@ -361,7 +339,7 @@ impl ModelsWindow {
                     self.download(offer.clone(), ui.ctx());
                 }
             }
-            if ui.button("Skip").on_hover_text("Choose models yourself, in the Models window").clicked() {
+            if ui.button("Skip").on_hover_text("Choose models yourself, under Models").clicked() {
                 outcome = SetupOutcome::Skipped;
             }
             if let Some(gemma) = self.catalog.find(&Model::Gemma) {
@@ -421,14 +399,17 @@ impl ModelsWindow {
                 Model::OpusMt(p) => format!("Opus-MT {} → {}", p.from, p.to),
                 other => other.to_string(),
             };
-            ui.label(title);
+            ui.label(&title);
             if let Some(offer) = self.catalog.find(model) {
                 ui.label(RichText::new(size(offer.bytes)).weak());
             }
             if let Some(d) = self.downloads.get(model) {
                 let fraction = d.progress.done as f32 / d.progress.total.max(1) as f32;
-                ui.add(egui::ProgressBar::new(fraction).desired_width(110.0).show_percentage());
-                if ui.small_button("✕").on_hover_text("Stop. Downloading again continues from here.").clicked() {
+                let bar = ui.add(egui::ProgressBar::new(fraction).desired_width(110.0).show_percentage());
+                named(ui, &bar, &format!("Downloading {title}"));
+                let stop = ui.small_button("✕").on_hover_text("Stop. Downloading again continues from here.");
+                named(ui, &stop, &format!("Stop downloading {title}"));
+                if stop.clicked() {
                     actions.push(Action::Cancel(model.clone()));
                 }
                 if let Some(pace) = d.progress.pace() {
@@ -443,45 +424,24 @@ impl ModelsWindow {
         }
     }
 
-    /// Draws the window, if it is open, as a window of its own.
-    pub fn show(&mut self, ctx: &egui::Context, shared: Shared<'_>) -> Vec<Request> {
-        if !self.open {
-            return Vec::new();
-        }
-        let level = if shared.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
-        let mut builder = egui::ViewportBuilder::default()
-            .with_title("livecap Models")
-            .with_inner_size([760.0, 560.0])
-            .with_min_inner_size([520.0, 320.0])
-            .with_window_level(level);
-        if let Some(at) = self.opened_at {
-            builder = builder.with_position(at.position).with_inner_size(at.size);
-        }
-        let id = egui::ViewportId::from_hash_of("models");
+    /// Draws the page in `ui`: the tabs, with Back to close it, and the
+    /// chosen tab's models.
+    pub fn show(&mut self, ui: &mut egui::Ui, shared: Shared<'_>) -> Vec<Request> {
         let mut shared = shared;
-        let actions = ctx.show_viewport_immediate(id, builder, |ui, _| {
-            let (closing, placement) = ui.ctx().input(|i| (i.viewport().close_requested(), Placement::of(i.viewport())));
-            if closing {
-                self.open = false;
-            }
-            if placement.is_some() {
-                self.placement = placement;
-            }
-            let mut actions = Vec::new();
-            egui::Panel::top("models-tabs").show(ui, |ui| self.header(ui));
-            egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.tab {
-                    Tab::Transcription => self.transcription(ui, &shared, &mut actions),
-                    Tab::Translation => self.translation(ui, &shared, &mut actions),
-                    Tab::Speech => self.speech(ui, &mut shared, &mut actions),
-                });
-            });
-            actions
-        });
-
-        if std::mem::take(&mut self.raise) {
-            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.open = false;
         }
+        let mut actions = Vec::new();
+        egui::Panel::top("models-tabs").show(ui, |ui| self.header(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match self.tab {
+                Tab::Transcription => self.transcription(ui, &shared, &mut actions),
+                Tab::Translation => self.translation(ui, &shared, &mut actions),
+                Tab::Speech => self.speech(ui, &mut shared, &mut actions),
+            });
+        });
+        let ctx = &ctx;
         let mut requests = Vec::new();
         for action in actions {
             match action {
@@ -510,8 +470,18 @@ impl ModelsWindow {
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
+            if ui.button("← Back").on_hover_text("Back to captions and settings (Esc)").clicked() {
+                self.open = false;
+            }
+            ui.separator();
             for (tab, name) in [(Tab::Transcription, "Transcription"), (Tab::Translation, "Translation"), (Tab::Speech, "Speech")] {
-                ui.selectable_value(&mut self.tab, tab, RichText::new(name).heading());
+                let button = ui.selectable_value(&mut self.tab, tab, RichText::new(name).heading());
+                // A tab to screen readers, saying which is shown, rather than a button.
+                let selected = self.tab == tab;
+                ui.ctx().accesskit_node_builder(button.id, |node| {
+                    node.set_role(egui::accesskit::Role::Tab);
+                    node.set_selected(selected);
+                });
             }
         });
         let status = match &self.list_status {
@@ -547,10 +517,10 @@ impl ModelsWindow {
 
     fn translation(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            ui.label("From");
-            ui.add(egui::TextEdit::singleline(&mut self.from).hint_text("English or en").desired_width(110.0));
-            ui.label("into");
-            ui.add(egui::TextEdit::singleline(&mut self.to).hint_text("Spanish or es").desired_width(110.0));
+            let label = ui.label("From");
+            ui.add(egui::TextEdit::singleline(&mut self.from).hint_text("English or en").desired_width(110.0)).labelled_by(label.id);
+            let label = ui.label("into");
+            ui.add(egui::TextEdit::singleline(&mut self.to).hint_text("Spanish or es").desired_width(110.0)).labelled_by(label.id);
             ui.label(RichText::new("Leave one empty to see every pair with the other.").weak());
         });
         ui.add_space(6.0);
@@ -630,8 +600,8 @@ impl ModelsWindow {
 
     fn speech(&mut self, ui: &mut egui::Ui, shared: &mut Shared<'_>, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
-            ui.label("Language");
-            ui.add(egui::TextEdit::singleline(&mut self.voice_lang).hint_text("Spanish or es").desired_width(110.0));
+            let label = ui.label("Language");
+            ui.add(egui::TextEdit::singleline(&mut self.voice_lang).hint_text("Spanish or es").desired_width(110.0)).labelled_by(label.id);
             ui.checkbox(shared.non_commercial, "Show non-commercial voices")
                 .on_hover_text("Some voices are licensed only for non-commercial use. Tick this only if that is how you use livecap.");
         });
@@ -712,13 +682,18 @@ impl ModelsWindow {
         let preview = ui
             .add_enabled(!shared.previewing, egui::Button::new("▶").small())
             .on_hover_text("Hear it on your own speakers or headphones");
+        named(ui, &preview, &format!("Hear {}", voice.describe()));
         if preview.clicked() {
             actions.push(Action::Preview(voice.clone(), lang.clone()));
         }
         if shared.voice.as_ref() == Some(&voice) {
             ui.label(RichText::new("in use").weak());
-        } else if ui.small_button("Use").on_hover_text("Speak for me with this voice, in this language").clicked() {
-            actions.push(Action::Use(voice.clone(), lang.clone()));
+        } else {
+            let use_it = ui.small_button("Use").on_hover_text("Speak for me with this voice, in this language");
+            named(ui, &use_it, &format!("Use {}", voice.describe()));
+            if use_it.clicked() {
+                actions.push(Action::Use(voice.clone(), lang.clone()));
+            }
         }
     }
 
@@ -744,18 +719,23 @@ impl ModelsWindow {
         ui.horizontal(|ui| {
             if let Some(d) = self.downloads.get(model) {
                 let fraction = d.progress.done as f32 / d.progress.total.max(1) as f32;
-                ui.add(egui::ProgressBar::new(fraction).desired_width(110.0).show_percentage());
-                if ui.small_button("✕").on_hover_text("Stop. Downloading again continues from here.").clicked() {
+                let bar = ui.add(egui::ProgressBar::new(fraction).desired_width(110.0).show_percentage());
+                named(ui, &bar, &format!("Downloading {title}"));
+                let stop = ui.small_button("✕").on_hover_text("Stop. Downloading again continues from here.");
+                named(ui, &stop, &format!("Stop downloading {title}"));
+                if stop.clicked() {
                     actions.push(Action::Cancel(model.clone()));
                 }
                 if let Some(pace) = d.progress.pace() {
                     ui.label(RichText::new(pace).weak());
                 }
             } else if self.installed.contains(model) {
-                ui.label(RichText::new("✓").color(Color32::from_rgb(120, 220, 140)));
+                let tick = ui.label(RichText::new("✓").color(Color32::from_rgb(120, 220, 140)));
+                named(ui, &tick, "Installed");
                 let delete = ui
                     .add_enabled(!shared.running, egui::Button::new("Delete").small())
                     .on_disabled_hover_text("Stop first");
+                named(ui, &delete, &format!("Delete {title}"));
                 if delete.clicked() {
                     actions.push(Action::Delete(model.clone()));
                 }
@@ -767,10 +747,12 @@ impl ModelsWindow {
                 if let (Some(voice), Ok(lang)) = (voice, Lang::best_match(&self.voice_lang).ok_or(())) {
                     self.voice_buttons(ui, &voice, &lang, true, shared, actions);
                 }
-            } else if let Some(offer) = offer
-                && ui.small_button("Download").clicked()
-            {
-                actions.push(Action::Download(offer.clone()));
+            } else if let Some(offer) = offer {
+                let download = ui.small_button("Download");
+                named(ui, &download, &format!("Download {title}"));
+                if download.clicked() {
+                    actions.push(Action::Download(offer.clone()));
+                }
             }
         });
         ui.end_row();
@@ -782,6 +764,12 @@ impl ModelsWindow {
             ui.end_row();
         }
     }
+}
+
+/// Gives a widget the name a screen reader reads, where its text alone (✕,
+/// Download) would not say which model it is for.
+fn named(ui: &egui::Ui, widget: &egui::Response, name: &str) {
+    ui.ctx().accesskit_node_builder(widget.id, |node| node.set_label(name));
 }
 
 /// A model's name, with its details wrapped beneath.

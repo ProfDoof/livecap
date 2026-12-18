@@ -132,26 +132,6 @@ public func livecapMenuBarUpdate(_ running: Bool, _ allSpaces: Bool, _ speakMode
 
 /// Shows an error in a dialog and waits for it to be dismissed: for errors
 /// when there is no terminal to print them to, as when started from Finder.
-/// The displays' usable areas (without the menu bar and Dock) in points, as
-/// x, y, width, height, with y measured down from the top of the main
-/// display, as winit places windows. Writes at most `max`; returns how many.
-@_cdecl("livecap_screens")
-public func livecapScreens(_ out: UnsafeMutablePointer<Double>, _ max: Int) -> Int {
-    let screens = NSScreen.screens
-    guard let main = screens.first else { return 0 }
-    let top = main.frame.maxY
-    var n = 0
-    for screen in screens where n < max {
-        let f = screen.visibleFrame
-        out[n * 4] = f.minX
-        out[n * 4 + 1] = top - f.maxY
-        out[n * 4 + 2] = f.width
-        out[n * 4 + 3] = f.height
-        n += 1
-    }
-    return n
-}
-
 @_cdecl("livecap_show_error")
 public func livecapShowError(_ message: UnsafePointer<CChar>) {
     let alert = NSAlert()
