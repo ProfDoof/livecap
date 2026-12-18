@@ -102,6 +102,17 @@ impl Lang {
         }
     }
 
+    /// The language a search means: one named or coded exactly, or else the
+    /// first, by name, whose label contains it ("span" finds Spanish).
+    pub fn best_match(text: &str) -> Option<Self> {
+        let query = text.trim().to_lowercase();
+        if query.is_empty() {
+            return None;
+        }
+        // A known language only: "span" would pass as a code.
+        Self::find(&query).filter(|l| l.english_name().is_some()).or_else(|| Self::named().into_iter().find(|l| l.matches(&query)))
+    }
+
     /// Every language with a name of its own (no regional variants), by name.
     pub fn named() -> Vec<Self> {
         let mut langs: Vec<Self> = gemma_langs::LANGUAGES
@@ -470,6 +481,10 @@ mod tests {
         assert_eq!(Lang::find("es"), Some(es.clone()));
         assert_eq!(Lang::find("pt-BR").unwrap().as_str(), "pt-BR");
         assert_eq!(Lang::find(""), None);
+        assert_eq!(Lang::best_match(" Span"), Some(es.clone()));
+        assert_eq!(Lang::best_match("es"), Some(es.clone()));
+        assert_eq!(Lang::best_match("  "), None);
+        assert_eq!(Lang::best_match("zzzz"), None);
         let named = Lang::named();
         assert!(named.contains(&es) && named.iter().all(|l| !l.as_str().contains('-')));
         assert!(named.windows(2).all(|w| w[0].label() <= w[1].label()));

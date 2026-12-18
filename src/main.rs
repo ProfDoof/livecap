@@ -28,7 +28,6 @@ use session::{Event, LiveSession, TranslateSettings, Update, default_engine};
 use translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials, Translation};
 
 #[derive(Parser)]
-#[command(args_conflicts_with_subcommands = true)]
 #[command(version, about = "Live captions and translation from system audio or a microphone, on-device")]
 struct Cli {
     /// Folder for model files (default: the platform's per-user data folder).
@@ -204,7 +203,7 @@ fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
 }
 
 fn main() -> std::process::ExitCode {
-    let Cli { models_dir, gui, command } = Cli::parse();
+    let Cli { models_dir, gui, command } = parse_cli();
     // The window needs the main thread. On macOS its event loop also runs
     // the main dispatch queue, which Apple's Translation framework relies on.
     let gui = match command {
@@ -215,6 +214,31 @@ fn main() -> std::process::ExitCode {
     let GuiArgs { play, translate } = gui;
     let result = ModelStore::new(models_dir).and_then(|store| gui::run(store, translate.settings()?, play));
     std::process::ExitCode::from(report(result) as u8)
+}
+
+/// Parses the command line. The window's own options, such as `--to`, are
+/// refused before a terminal command; `--models-dir` is for every command
+/// and may go before or after it.
+fn parse_cli() -> Cli {
+    use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
+    let mut matches = Cli::command().get_matches();
+    if let Some((name, _)) = matches.subcommand()
+        && name != "gui"
+    {
+        let window_only = matches
+            .ids()
+            .map(|id| id.as_str().to_owned())
+            .find(|id| id != "models_dir" && matches.value_source(id) == Some(ValueSource::CommandLine));
+        if let Some(id) = window_only {
+            Cli::command()
+                .error(
+                    clap::error::ErrorKind::ArgumentConflict,
+                    format!("--{} is for the caption window; it cannot be used with `{name}`", id.replace('_', "-")),
+                )
+                .exit();
+        }
+    }
+    Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.exit())
 }
 
 /// Runs a terminal command and exits.

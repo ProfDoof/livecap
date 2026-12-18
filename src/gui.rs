@@ -50,8 +50,9 @@ struct Form {
     source: SourceKind,
     /// `None` means the system default.
     device: Option<String>,
-    from: String,
-    to: String,
+    /// `None` until one is chosen.
+    from: Option<Lang>,
+    to: Vec<Lang>,
     engine: Engine,
     partials: Partials,
     opus_size: OpusSize,
@@ -59,16 +60,9 @@ struct Form {
 
 impl Form {
     fn validate(&self) -> Result<(Source, TranslateSettings)> {
-        let from: Lang = self.from.trim().parse().map_err(|e: String| anyhow!(e))?;
-        let to = self
-            .to
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.parse::<Lang>().map_err(|e| anyhow!(e)))
-            .collect::<Result<Vec<_>>>()?;
+        let from = self.from.clone().ok_or_else(|| anyhow!("Choose the spoken language first."))?;
         let translate = TranslateSettings {
-            languages: Languages::new(from, to)?,
+            languages: Languages::new(from, self.to.clone())?,
             engine: self.engine,
             partials: self.partials,
             opus: OpusSettings { size: self.opus_size, threads: NonZeroU16::new(2).expect("2 is not 0") },
@@ -163,8 +157,8 @@ impl App {
             play,
             source: SourceKind::System,
             device: None,
-            from: settings.languages.from().to_string(),
-            to: settings.languages.to().iter().map(Lang::to_string).collect::<Vec<_>>().join(", "),
+            from: Some(settings.languages.from().clone()),
+            to: settings.languages.to().to_vec(),
             engine: settings.engine,
             partials: settings.partials,
             opus_size: settings.opus.size,
@@ -225,15 +219,26 @@ impl App {
         }
     }
 
+    /// Starts captions. Whatever stops them from starting is shown in the
+    /// settings, which also brings the window up when started from the tray
+    /// or menu bar.
     fn start(&mut self, ctx: &egui::Context) {
         self.messages.clear();
+        // The first launch's screen hides the captions, so show it instead.
+        if self.setup.is_some() {
+            self.show_settings = true;
+            return;
+        }
         if !self.models.has_speech() {
             self.show_settings = true;
             return self.messages.push("Download speech recognition under Models first.".into());
         }
         let (source, translate) = match self.form.validate() {
             Ok(v) => v,
-            Err(e) => return self.messages.push(format!("{e:#}")),
+            Err(e) => {
+                self.show_settings = true;
+                return self.messages.push(format!("{e:#}"));
+            }
         };
         let languages = translate.languages.to().to_vec();
         let tuning = Tuning::default();
@@ -250,7 +255,10 @@ impl App {
                 self.active = Some(Active { updates, status: Status::Loading(session) });
                 self.show_settings = false;
             }
-            Err(e) => self.messages.push(format!("{e:#}")),
+            Err(e) => {
+                self.show_settings = true;
+                self.messages.push(format!("{e:#}"));
+            }
         }
     }
 
@@ -501,7 +509,7 @@ impl App {
         });
 
         ui.separator();
-        self.models.ui(ui, &self.form.from, &self.form.to, self.active.is_some());
+        self.models.ui(ui, self.form.from.as_ref(), &self.form.to, self.active.is_some());
 
         ui.separator();
         ui.heading("Look");
@@ -562,7 +570,7 @@ impl App {
     /// into with what is downloaded: any, for TranslateGemma or Apple
     /// Translation; for Opus-MT, those with a model from the spoken language.
     fn into_options(&self) -> Vec<Lang> {
-        let from = Lang::find(&self.form.from);
+        let from = self.form.from.as_ref();
         let any = match self.form.engine {
             #[cfg(target_os = "macos")]
             Engine::Apple => true,
@@ -577,7 +585,7 @@ impl App {
                 .installed()
                 .iter()
                 .filter_map(|m| match m {
-                    Model::OpusMt(pair) if Some(&pair.from) == from.as_ref() => Some(pair.to.clone()),
+                    Model::OpusMt(pair) if Some(&pair.from) == from => Some(pair.to.clone()),
                     _ => None,
                 })
                 .collect();
@@ -585,7 +593,7 @@ impl App {
             langs.dedup();
             langs
         };
-        langs.retain(|l| Some(l) != from.as_ref());
+        langs.retain(|l| Some(l) != from);
         langs
     }
 }
@@ -661,8 +669,8 @@ impl eframe::App for App {
                 SetupOutcome::Skipped => {}
                 SetupOutcome::Done { languages, gemma } => {
                     // Translate into what was chosen, unless "Into" was already set.
-                    if self.form.to.trim().is_empty() {
-                        self.form.to = languages.iter().map(Lang::to_string).collect::<Vec<_>>().join(", ");
+                    if self.form.to.is_empty() {
+                        self.form.to = languages;
                     }
                     if gemma {
                         self.form.engine = Engine::Gemma;

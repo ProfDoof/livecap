@@ -179,8 +179,13 @@ impl ModelsPanel {
         }
     }
 
+    /// Starts downloading `offer`, unless it is already downloading (or
+    /// still stopping), which would write the same files twice at once.
     fn download(&mut self, offer: Offer, ctx: &egui::Context) {
         let model = offer.model.clone();
+        if self.downloads.contains_key(&model) {
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.failures.remove(&model);
         self.downloads
@@ -196,10 +201,10 @@ impl ModelsPanel {
         });
     }
 
-    /// Draws the section. `from` and `to` are the languages chosen above, as
-    /// typed, so their Opus-MT models come first. Deleting is turned off
+    /// Draws the section. `from` and `to` are the languages chosen above, so
+    /// their Opus-MT models come first. Deleting is turned off
     /// while captions run, as the running session may be using the model.
-    pub fn ui(&mut self, ui: &mut egui::Ui, from: &str, to: &str, captions_running: bool) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, from: Option<&Lang>, to: &[Lang], captions_running: bool) {
         let mut actions = Vec::new();
         let deletable = if captions_running { Deletable::WhenStopped } else { Deletable::Yes };
         let mut header = egui::CollapsingHeader::new(RichText::new("Models").heading()).default_open(!self.has_speech());
@@ -224,18 +229,9 @@ impl ModelsPanel {
 
             ui.add_space(4.0);
             ui.label(RichText::new("Opus-MT: one per language pair. Big is better, base is faster.").weak());
-            let from: Option<Lang> = from.trim().parse().ok();
-            // As typed, so possibly not yet valid as a whole: each pair is shown
-            // as soon as both its languages are.
-            let mut targets: Vec<Lang> = Vec::new();
-            for lang in to.split(',').filter_map(|l| l.trim().parse().ok()) {
-                if !targets.contains(&lang) {
-                    targets.push(lang);
-                }
-            }
             let mut shown = BTreeSet::new();
-            for to in &targets {
-                let Some(from) = from.as_ref().filter(|from| *from != to) else { continue };
+            for to in to {
+                let Some(from) = from.filter(|from| *from != to) else { continue };
                 let pairs = [OpusSize::Big, OpusSize::Base]
                     .map(|size| Model::OpusMt(OpusPair { from: from.clone(), to: to.clone(), size }));
                 let known: Vec<_> = pairs.into_iter().filter(|m| self.known(m)).collect();
@@ -260,7 +256,8 @@ impl ModelsPanel {
             }
 
             ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a language: name or code").desired_width(180.0));
-            if let Some(query) = Lang::find(&self.search) {
+            if let Some(query) = Lang::best_match(&self.search) {
+                ui.label(RichText::new(format!("Models for {}", query.label())).weak());
                 let found: Vec<Model> = self
                     .catalog
                     .offers()
@@ -363,11 +360,16 @@ impl ModelsPanel {
         ui.label("Choose the languages to translate to and from English. Speech recognition, which captions need, comes with them.");
         let offers = self.setup_models(setup);
         let total: u64 = offers.iter().map(|o| o.bytes).sum();
+        // After Back, a download stops at its next read; until then it may not start again.
+        let stopping = offers.iter().any(|o| self.downloads.contains_key(&o.model));
         let mut outcome = SetupOutcome::Choosing;
         // The buttons first, so they are in view however small the window.
         ui.horizontal(|ui| {
             let label = if offers.is_empty() { "Done".to_owned() } else { format!("Download {}", size(total)) };
-            if ui.button(RichText::new(label).strong()).clicked() {
+            let button = ui
+                .add_enabled(!stopping, egui::Button::new(RichText::new(label).strong()))
+                .on_disabled_hover_text("Stopping the earlier download…");
+            if button.clicked() {
                 if offers.is_empty() {
                     outcome = SetupOutcome::Done { languages: setup.chosen.iter().cloned().collect(), gemma: setup.gemma };
                 }

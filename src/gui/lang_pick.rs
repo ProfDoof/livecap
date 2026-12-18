@@ -1,7 +1,6 @@
 //! Choosing languages from a drop-down that can be searched by name or code:
 //! radio buttons where one language is chosen, check boxes where several
-//! are. The choice is kept as typed codes, as the settings save it: "es", or
-//! "es, fr" for several.
+//! are.
 
 use eframe::egui::{self, Popup, PopupCloseBehavior, RichText, TextWrapMode, accesskit};
 
@@ -23,11 +22,11 @@ pub fn one(
     ui: &mut egui::Ui,
     id: &str,
     label: &egui::Response,
-    chosen: &mut String,
+    chosen: &mut Option<Lang>,
     options: &[Lang],
     more: More<'_>,
 ) -> Option<String> {
-    let current = Lang::find(chosen);
+    let current = chosen.clone();
     let mut shown: Vec<Lang> = options.to_vec();
     if let Some(lang) = &current {
         shown.retain(|l| l != lang);
@@ -41,7 +40,7 @@ pub fn one(
         for lang in shown.iter().filter(|l| l.matches(query)) {
             let on = current.as_ref() == Some(lang);
             if ui.radio(on, label_text(lang, options)).clicked() {
-                *chosen = lang.to_string();
+                *chosen = Some(lang.clone());
                 ui.close();
             }
         }
@@ -56,16 +55,11 @@ pub fn many(
     ui: &mut egui::Ui,
     id: &str,
     label: &egui::Response,
-    chosen: &mut String,
+    chosen: &mut Vec<Lang>,
     options: &[Lang],
     more: More<'_>,
 ) -> Option<String> {
-    let mut picked: Vec<Lang> = Vec::new();
-    for lang in chosen.split(',').filter_map(Lang::find) {
-        if !picked.contains(&lang) {
-            picked.push(lang);
-        }
-    }
+    let mut picked = chosen.clone();
     let summary = if picked.is_empty() {
         "None".to_owned()
     } else {
@@ -94,7 +88,7 @@ pub fn many(
     };
     let clicked = drop_down(ui, id, label, summary, rows, more);
     if picked != before {
-        *chosen = picked.iter().map(Lang::to_string).collect::<Vec<_>>().join(", ");
+        *chosen = picked;
     }
     clicked
 }
