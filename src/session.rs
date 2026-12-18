@@ -74,10 +74,7 @@ impl TranslateOverrides {
 
 /// The default engine for finals: Apple's on macOS, TranslateGemma elsewhere.
 pub fn default_engine() -> Engine {
-    #[cfg(target_os = "macos")]
-    return Engine::Apple;
-    #[cfg(not(target_os = "macos"))]
-    Engine::Gemma
+    Engine::default()
 }
 
 /// Everything a session needs, loaded, so nothing can fail once audio flows.

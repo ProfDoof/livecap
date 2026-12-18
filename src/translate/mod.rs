@@ -219,6 +219,16 @@ pub enum Engine {
     Gemma,
 }
 
+/// For finished sentences: Apple's on macOS, TranslateGemma elsewhere.
+impl Default for Engine {
+    fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        return Self::Apple;
+        #[cfg(not(target_os = "macos"))]
+        Self::Gemma
+    }
+}
+
 /// Whether, and with which engine, speech still in progress is translated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Partials {
