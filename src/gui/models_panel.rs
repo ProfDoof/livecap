@@ -347,7 +347,8 @@ impl ModelsPanel {
             }
         });
         self.act(actions, ui.ctx());
-        if setup.requested.iter().all(|m| self.installed.contains(m)) {
+        // Empty after Back: choosing again, not done.
+        if !setup.requested.is_empty() && setup.requested.iter().all(|m| self.installed.contains(m)) {
             return SetupOutcome::Done {
                 languages: setup.chosen.iter().cloned().collect(),
                 gemma: setup.gemma,
