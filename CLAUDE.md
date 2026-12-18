@@ -15,22 +15,12 @@ Everything runs offline once models are downloaded.
   Python-only, and only the maintainer runs it.
 - **No Docker.** The app needs native audio APIs.
 - **Stacked PRs** with the `gh stack` extension (`gh extension install
-  github/gh-stack`). Bottom to top, on `main`, which already holds the
-  pipeline, translators and models (once `feature/livecap`), the caption
-  window, menu bar and tray icon (once `feature/gui`), saved settings
-  (once `feature/settings`), installers (once `feature/packaging`), debug
-  recordings (once `feature/debug-recordings`), and Speak for me on the
-  command line and in the window (once `feature/speak` and
-  `feature/speak-gui`):
-
-  | Branch | Contents |
-  |---|---|
-  | `feature/voice-catalog` | Piper and macOS voices typed by their licences, Models page |
-
-  Make a change on the lowest branch it belongs to, commit there, then run
-  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
-  code already on `main` (such as the translators) go on the lowest open
-  branch.
+  github/gh-stack`), on `main`. The first stack (pipeline, window,
+  settings, installers, debug recordings, Speak for me and the voice
+  catalog) is merged, and no branch is open. Start new work on a branch
+  from `main`; a change on an open stack goes on the lowest branch it
+  belongs to, then `gh stack rebase` and `gh stack push` (or `gh stack
+  submit`). Fixes to code already on `main` go on the lowest open branch.
 - **GitHub Actions:** workflows run only on `v*` tags or by hand
   (`workflow_dispatch`), to save Actions minutes. Never add `push` or
   `pull_request` triggers. Builds and installers are made locally.
