@@ -215,7 +215,9 @@ impl LiveSession {
         out: impl Fn(Update) + Send + 'static,
     ) -> Result<Self> {
         let (stop, stop_rx) = bounded(1);
-        let recent = Arc::new(Recent::new(translate.file_flags()));
+        // At normal speed, as the session heard it, so partials come as they did.
+        let flags = format!("--realtime {} {}", translate.file_flags(), tuning.file_flags());
+        let recent = Arc::new(Recent::new(flags));
         let kept = recent.clone();
         thread::Builder::new().name("session".into()).spawn(move || {
             let update = match run(&store, &source, &translate, &tuning, &stop_rx, &kept, &out) {

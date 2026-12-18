@@ -510,9 +510,13 @@ fn run_session(store: &ModelStore, source: Source, translate: &TranslateArgs, tu
     ctrlc::set_handler(stop).context("could not catch Ctrl-C")?;
 
     let mut display = Display::new(tuning.stats);
+    // Nothing heard (the session failed while loading): nothing to say.
     let save = || {
-        if let Some(dir) = &tuning.save_audio {
-            match session.recent().save(dir) {
+        let recent = session.recent();
+        if let Some(dir) = &tuning.save_audio
+            && !recent.is_empty()
+        {
+            match recent.save(dir) {
                 Ok(wav) => eprintln!("Saved the last {} s of audio to {}", recording::KEEP.as_secs(), wav.display()),
                 Err(e) => eprintln!("Could not save the audio: {e:#}"),
             }
@@ -652,5 +656,49 @@ fn tail(s: &str, max_chars: usize) -> String {
     } else {
         let skip = count - (max_chars - 1);
         format!("…{}", s.chars().skip(skip).collect::<String>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The replay command a recording saves sets `livecap file` up as the
+    /// session was.
+    #[test]
+    fn a_recordings_replay_flags_set_the_session_up_again() {
+        let ms = |ms| Positive::from_millis(NonZeroU64::new(ms).unwrap());
+        let tuning = Tuning {
+            threads: NonZeroU16::new(3).unwrap(),
+            min_silence: ms(450),
+            max_speech: PhraseLimit::new(ms(6_500)).unwrap(),
+            partial_every: ms(400),
+            ..Tuning::default()
+        };
+        let translate = TranslateOverrides {
+            from: Some("es".parse().unwrap()),
+            to: Some(vec!["fr".parse().unwrap(), "de".parse().unwrap()]),
+            engine: Some(Engine::OpusMt),
+            partials: Some(Partials::Off),
+            opus_size: Some(OpusSize::Base),
+            ..Default::default()
+        }
+        .over(TranslateSettings::default())
+        .unwrap();
+        let flags = format!("{} {}", translate.file_flags(), tuning.file_flags());
+        let args = ["livecap", "file", "x.wav", "--realtime"].into_iter().chain(flags.split(' ')).map(Into::into);
+        let Some(Command::Cli(CliCommand::File { realtime, translate: given, tuning: tuned, .. })) = parse_cli(args).command else {
+            panic!("not a file command");
+        };
+        assert!(realtime);
+        let again = given.settings().unwrap();
+        assert_eq!(again.languages.from(), translate.languages.from());
+        assert_eq!(again.languages.to(), translate.languages.to());
+        assert_eq!((again.engine, again.partials, again.opus.size), (Engine::OpusMt, Partials::Off, OpusSize::Base));
+        let again = tuned.tuning();
+        assert_eq!(again.threads, tuning.threads);
+        assert_eq!(again.min_silence.get(), tuning.min_silence.get());
+        assert_eq!(again.max_speech.get(), tuning.max_speech.get());
+        assert_eq!(again.partial_every.get(), tuning.partial_every.get());
     }
 }

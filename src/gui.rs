@@ -46,8 +46,13 @@ pub fn show_error(message: &str) {
 fn reveal(path: &std::path::Path) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    // explorer.exe reads its command line by hand and wants the path quoted
+    // after the comma; Rust's own quoting would wrap the whole argument.
     #[cfg(windows)]
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    let _ = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn()
+    };
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = path;
 }
@@ -422,7 +427,8 @@ impl App {
     }
 
     /// Saves the last minute of audio into the recordings folder and shows
-    /// the file, or says why it could not.
+    /// the file, or says why it could not, in the settings, which also brings
+    /// the window up when saved from the tray or menu bar.
     fn save_recording(&mut self) {
         let saved = match &self.recent {
             None => Err(anyhow!("there is no audio to save until captions have been started")),
@@ -433,7 +439,10 @@ impl App {
                 self.messages.push(format!("Saved the last minute of audio to {}", wav.display()));
                 reveal(&wav);
             }
-            Err(e) => self.messages.push(format!("Could not save the audio: {e:#}")),
+            Err(e) => {
+                self.show_settings = true;
+                self.messages.push(format!("Could not save the audio: {e:#}"));
+            }
         }
     }
 

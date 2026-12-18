@@ -125,6 +125,21 @@ pub struct Tuning {
     pub partial_every: Positive,
 }
 
+impl Tuning {
+    /// The command-line flags that tune recognition the same way.
+    pub fn file_flags(&self) -> String {
+        use clap::ValueEnum;
+        let provider = self.provider.to_possible_value().map(|v| v.get_name().to_owned()).unwrap_or_default();
+        format!(
+            "--provider {provider} --threads {} --silence-ms {} --max-phrase-secs {} --partial-ms {}",
+            self.threads,
+            self.min_silence.get().as_millis(),
+            self.max_speech.get().as_secs_f32(),
+            self.partial_every.get().as_millis(),
+        )
+    }
+}
+
 impl Default for Tuning {
     fn default() -> Self {
         let ms = |ms| Positive::from_millis(NonZeroU64::new(ms).expect("defaults are not 0"));

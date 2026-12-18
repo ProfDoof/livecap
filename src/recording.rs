@@ -93,6 +93,11 @@ impl Recent {
         }
     }
 
+    /// Whether no audio has been heard yet, so there is nothing to save.
+    pub fn is_empty(&self) -> bool {
+        self.kept.lock().unwrap().samples.is_empty()
+    }
+
     /// Writes the kept audio and captions into `dir`, named by the local
     /// time, and returns the WAV file's path.
     pub fn save(&self, dir: &Path) -> Result<PathBuf> {
@@ -110,15 +115,17 @@ impl Recent {
         let when = now.format(time::macros::format_description!(
             "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]"
         ))?;
-        let wav = dir.join(format!("livecap-{stamp}.wav"));
-        write_wav(&wav, &samples).with_context(|| format!("could not write {}", wav.display()))?;
-        let name = wav.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (wav, file) = new_file(dir, &format!("livecap-{stamp}"))?;
+        write_wav(file, &samples).with_context(|| format!("could not write {}", wav.display()))?;
+        // The full path, quoted, so the line can be pasted into any terminal.
+        let path = std::path::absolute(&wav).unwrap_or_else(|_| wav.clone());
         let at = start.as_duration().as_secs_f64();
         let secs = samples.len() as f64 / f64::from(MODEL_RATE);
         let header = format!(
             "livecap recording, saved {when}\n\
              Audio: {secs:.1} s, mono {MODEL_RATE} Hz, as recognition heard it; it starts {at:.1} s into the session.\n\
-             Replay: livecap file {name} {}\n\n",
+             Replay: livecap file \"{}\" {}\n\n",
+            path.display(),
             self.flags
         );
         let txt = wav.with_extension("txt");
@@ -147,10 +154,25 @@ impl Recent {
     }
 }
 
+/// Creates `<stem>.wav` in `dir`, or `<stem>-2.wav` and so on if it is
+/// taken, so two saves in the same second both stay.
+fn new_file(dir: &Path, stem: &str) -> Result<(PathBuf, fs::File)> {
+    for n in 1..1000 {
+        let name = if n == 1 { format!("{stem}.wav") } else { format!("{stem}-{n}.wav") };
+        let path = dir.join(name);
+        match fs::File::create_new(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("could not create {}", path.display())),
+        }
+    }
+    bail!("too many recordings named {stem} in {}", dir.display())
+}
+
 /// Writes mono 16-bit PCM at [`MODEL_RATE`].
-fn write_wav(path: &Path, samples: &[f32]) -> io::Result<()> {
+fn write_wav(file: fs::File, samples: &[f32]) -> io::Result<()> {
     let data_len = u32::try_from(samples.len() * 2).map_err(io::Error::other)?;
-    let mut out = BufWriter::new(fs::File::create(path)?);
+    let mut out = BufWriter::new(file);
     out.write_all(b"RIFF")?;
     out.write_all(&(36 + data_len).to_le_bytes())?;
     out.write_all(b"WAVEfmt ")?;
@@ -201,7 +223,12 @@ mod tests {
         assert_eq!(read.sample_rate(), MODEL_RATE as i32);
         assert_eq!(read.samples().len(), 2 * MODEL_RATE as usize);
         assert!((read.samples()[0] - 0.25).abs() < 1e-3);
-        assert!(fs::read_to_string(wav.with_extension("txt")).unwrap().contains("Replay: livecap file"));
+        let txt = fs::read_to_string(wav.with_extension("txt")).unwrap();
+        assert!(txt.contains(&format!("Replay: livecap file \"{}\" --from en", wav.display())), "{txt}");
+        // A second save in the same second keeps the first.
+        let again = recent.save(&dir).unwrap();
+        assert_ne!(again, wav);
+        assert!(wav.exists() && again.exists());
         let _ = fs::remove_dir_all(dir);
     }
 }
