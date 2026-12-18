@@ -129,11 +129,22 @@ fn pick(
     match wanted {
         None => default.ok_or_else(|| anyhow!("no default {kind} device")),
         Some(wanted) => {
+            // The device of exactly that name, else the only one whose name
+            // contains it: never a guess between several.
             let needle = wanted.to_lowercase();
-            devices
-                .into_iter()
-                .find(|d| d.to_string().to_lowercase().contains(&needle))
-                .ok_or_else(|| anyhow!("no {kind} device matching {wanted:?}; run `livecap devices`"))
+            let mut matching: Vec<cpal::Device> =
+                devices.into_iter().filter(|d| d.to_string().to_lowercase().contains(&needle)).collect();
+            if let Some(i) = matching.iter().position(|d| d.to_string().to_lowercase() == needle) {
+                return Ok(matching.swap_remove(i));
+            }
+            match matching.len() {
+                0 => bail!("no {kind} device matching {wanted:?}; run `livecap devices`"),
+                1 => Ok(matching.remove(0)),
+                _ => {
+                    let names: Vec<String> = matching.iter().map(|d| format!("  {d}")).collect();
+                    bail!("several {kind} devices match {wanted:?}; give more of the name:\n{}", names.join("\n"))
+                }
+            }
         }
     }
 }
