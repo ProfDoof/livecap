@@ -18,11 +18,11 @@ Everything runs offline once models are downloaded.
   github/gh-stack`). Bottom to top, on `main`, which already holds the
   pipeline, translators and models (once `feature/livecap`), the caption
   window, menu bar and tray icon (once `feature/gui`), saved settings
-  (once `feature/settings`), and installers (once `feature/packaging`):
+  (once `feature/settings`), installers (once `feature/packaging`), and
+  debug recordings (once `feature/debug-recordings`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/debug-recordings` | the last minute of audio, saved for debugging |
   | `feature/speak` | Speak for me on the command line: translations spoken into a virtual microphone |
 
   Make a change on the lowest branch it belongs to, commit there, then run
