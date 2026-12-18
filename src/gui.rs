@@ -5,8 +5,7 @@
 mod lang_pick;
 mod models_panel;
 
-use std::num::NonZeroU16;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
@@ -15,7 +14,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
-use crate::session::{LiveSession, TranslateSettings, Update};
+use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
@@ -26,8 +25,9 @@ const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
 
 /// Runs the window until it is closed. Must be called on the main thread.
 /// `play` replaces live audio with a WAV file, for trying the app out.
-/// `settings` fills in the settings panel.
-pub fn run(store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Result<()> {
+/// The settings panel starts from the settings saved last time, with
+/// `overrides` from the command line replacing what they give.
+pub fn run(store: ModelStore, overrides: TranslateOverrides, play: Option<PathBuf>) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("livecap")
@@ -39,44 +39,150 @@ pub fn run(store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>
         event_loop_builder: Some(Box::new(macos::accessory_app)),
         ..Default::default()
     };
-    eframe::run_native("livecap", options, Box::new(|cc| Ok(Box::new(App::new(cc, store, settings, play)))))
+    eframe::run_native("livecap", options, Box::new(|cc| Ok(Box::new(App::new(cc, store, &overrides, play)))))
         .map_err(|e| anyhow!("could not open the window: {e}"))
 }
 
+/// Keys in eframe's settings file. Changing what they hold in a way old files
+/// cannot be read as makes those settings fall back to defaults.
+const FORM_KEY: &str = "livecap.form";
+const LOOK_KEY: &str = "livecap.look";
+
 /// The settings as edited in the panel. Checked only when a session starts.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Form {
-    /// A file to play instead of live audio, from the command line.
+    /// A file to play instead of live audio, from the command line. Never saved.
+    #[serde(skip)]
     play: Option<PathBuf>,
+    #[serde(deserialize_with = "lenient")]
     source: SourceKind,
-    /// `None` means the system default.
+    /// `None` means the system default. Kept while the device is not
+    /// connected, so unplugging it does not forget the choice.
     device: Option<String>,
     /// `None` until one is chosen.
+    #[serde(with = "saved_langs::one")]
     from: Option<Lang>,
+    #[serde(with = "saved_langs::many")]
     to: Vec<Lang>,
+    #[serde(deserialize_with = "lenient")]
     engine: Engine,
+    #[serde(deserialize_with = "lenient")]
     partials: Partials,
+    #[serde(deserialize_with = "lenient")]
     opus_size: OpusSize,
+    /// CPU threads per language, from the command line. Never saved.
+    #[serde(skip)]
+    opus_threads: NonZeroU16,
+    #[serde(skip)]
+    gemma_threads: NonZeroU16,
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        let defaults = TranslateSettings::default();
+        Self {
+            play: None,
+            source: SourceKind::default(),
+            device: None,
+            from: Some(defaults.languages.from().clone()),
+            to: Vec::new(),
+            engine: defaults.engine,
+            partials: defaults.partials,
+            opus_size: defaults.opus.size,
+            opus_threads: defaults.opus.threads,
+            gemma_threads: defaults.gemma.threads,
+        }
+    }
 }
 
 impl Form {
-    fn validate(&self) -> Result<(Source, TranslateSettings)> {
+    /// Replaces whatever the command line gave. A saved target that is now
+    /// the spoken language is dropped, so `--from` alone cannot leave a form
+    /// that will not start.
+    fn apply(&mut self, overrides: &TranslateOverrides) {
+        if let Some(to) = &overrides.to {
+            self.to = to.clone();
+        }
+        if let Some(from) = &overrides.from {
+            if overrides.to.is_none() {
+                self.to.retain(|lang| lang != from);
+            }
+            self.from = Some(from.clone());
+        }
+        if let Some(engine) = overrides.engine {
+            self.engine = engine;
+        }
+        if let Some(partials) = overrides.partials {
+            self.partials = partials;
+        }
+        if let Some(size) = overrides.opus_size {
+            self.opus_size = size;
+        }
+        if let Some(threads) = overrides.opus_threads {
+            self.opus_threads = threads;
+        }
+        if let Some(threads) = overrides.gemma_threads {
+            self.gemma_threads = threads;
+        }
+    }
+
+    /// What to save: `loaded`, the settings read at launch, with the changes
+    /// the user made since `launched`, the form after the command line's
+    /// flags. A flag's value is saved only once the user changes it.
+    fn to_save(&self, loaded: &Form, launched: &Form) -> Form {
+        fn keep<T: Clone + PartialEq>(now: &T, launched: &T, loaded: &T) -> T {
+            if now == launched { loaded } else { now }.clone()
+        }
+        Form {
+            from: keep(&self.from, &launched.from, &loaded.from),
+            to: keep(&self.to, &launched.to, &loaded.to),
+            engine: keep(&self.engine, &launched.engine, &loaded.engine),
+            partials: keep(&self.partials, &launched.partials, &loaded.partials),
+            opus_size: keep(&self.opus_size, &launched.opus_size, &loaded.opus_size),
+            ..self.clone()
+        }
+    }
+
+    /// `connected` lists the devices there are now: a chosen device that is
+    /// missing gives way to the system default for this session.
+    fn validate(&self, connected: &[String]) -> Result<(Source, TranslateSettings)> {
         let from = self.from.clone().ok_or_else(|| anyhow!("Choose the spoken language first."))?;
         let translate = TranslateSettings {
             languages: Languages::new(from, self.to.clone())?,
             engine: self.engine,
             partials: self.partials,
-            opus: OpusSettings { size: self.opus_size, threads: NonZeroU16::new(2).expect("2 is not 0") },
-            gemma: GemmaSettings { threads: NonZeroU16::new(4).expect("4 is not 0") },
+            opus: OpusSettings { size: self.opus_size, threads: self.opus_threads },
+            gemma: GemmaSettings { threads: self.gemma_threads },
         };
         let source = match &self.play {
             Some(path) => Source::File { path: path.clone(), pace: Pace::Live },
-            None => Source::new(self.source, self.device.clone()),
+            None => Source::new(self.source, self.device.clone().filter(|d| connected.contains(d))),
         };
         Ok((source, translate))
     }
+
+    /// The chosen device, if it is not connected now.
+    fn missing_device<'a>(&'a self, connected: &[String]) -> Option<&'a str> {
+        self.device.as_deref().filter(|d| self.play.is_none() && !connected.iter().any(|c| c == d))
+    }
+}
+
+/// Reads one saved value; one that can no longer be read, such as an engine
+/// since renamed, becomes its default rather than failing the whole group.
+/// eframe saves in RON, so the value is taken as RON text and read again.
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let raw: Box<ron::value::RawValue> = serde::Deserialize::deserialize(d)?;
+    Ok(raw.into_rust().unwrap_or_default())
 }
 
 /// How the captions look. Can change while a session runs.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Look {
     font_size: f32,
     /// Background opacity, 0 to 1.
@@ -86,6 +192,19 @@ struct Look {
     /// Follow the user onto every Space, or stay on one.
     #[cfg(target_os = "macos")]
     all_spaces: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            font_size: 22.0,
+            opacity: 0.75,
+            show_original: true,
+            always_on_top: true,
+            #[cfg(target_os = "macos")]
+            all_spaces: false,
+        }
+    }
 }
 
 /// A session that has been started and not yet reported that it stopped.
@@ -112,6 +231,11 @@ impl Status {
 struct App {
     store: ModelStore,
     form: Form,
+    /// The form as read at launch, and as the command line left it: what
+    /// [`Form::to_save`] needs to keep the command line's flags out of the
+    /// saved settings.
+    loaded: Form,
+    launched: Form,
     look: Look,
     /// Devices for the chosen source kind, the default first.
     devices: Vec<String>,
@@ -147,22 +271,28 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Self {
+    /// Settings saved last time, with `overrides` from the command line on top.
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        store: ModelStore,
+        overrides: &TranslateOverrides,
+        play: Option<PathBuf>,
+    ) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         #[cfg(target_os = "macos")]
         macos::install_menu_bar(&cc.egui_ctx);
         #[cfg(windows)]
         let tray = windows::Tray::new(&cc.egui_ctx);
-        let form = Form {
-            play,
-            source: SourceKind::System,
-            device: None,
-            from: Some(settings.languages.from().clone()),
-            to: settings.languages.to().to_vec(),
-            engine: settings.engine,
-            partials: settings.partials,
-            opus_size: settings.opus.size,
-        };
+        // Unreadable or missing settings fall back to defaults.
+        let loaded: Form = cc.storage.and_then(|s| eframe::get_value(s, FORM_KEY)).unwrap_or_default();
+        let mut form = loaded.clone();
+        form.apply(overrides);
+        form.play = play;
+        let launched = form.clone();
+        let look: Look = cc.storage.and_then(|s| eframe::get_value(s, LOOK_KEY)).unwrap_or_default();
+        if !look.always_on_top {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        }
         let autostart = form.play.is_some();
         let models = ModelsPanel::new(store.clone(), &cc.egui_ctx);
         let mut app = Self {
@@ -170,14 +300,9 @@ impl App {
             models,
             store,
             form,
-            look: Look {
-                font_size: 22.0,
-                opacity: 0.75,
-                show_original: true,
-                always_on_top: true,
-                #[cfg(target_os = "macos")]
-                all_spaces: false,
-            },
+            loaded,
+            launched,
+            look,
             #[cfg(target_os = "macos")]
             spaces_applied: None,
             #[cfg(target_os = "macos")]
@@ -214,9 +339,6 @@ impl App {
             Ok(names) => self.devices = names,
             Err(e) => self.messages.push(format!("Could not list devices: {e:#}")),
         }
-        if self.form.device.as_ref().is_some_and(|d| !self.devices.contains(d)) {
-            self.form.device = None;
-        }
     }
 
     /// Starts captions. Whatever stops them from starting is shown in the
@@ -233,13 +355,16 @@ impl App {
             self.show_settings = true;
             return self.messages.push("Download speech recognition under Models first.".into());
         }
-        let (source, translate) = match self.form.validate() {
+        let (source, translate) = match self.form.validate(&self.devices) {
             Ok(v) => v,
             Err(e) => {
                 self.show_settings = true;
                 return self.messages.push(format!("{e:#}"));
             }
         };
+        if let Some(device) = self.form.missing_device(&self.devices) {
+            self.messages.push(format!("{device} is not connected, so the system default is used."));
+        }
         let languages = translate.languages.to().to_vec();
         let tuning = Tuning::default();
         let (tx, updates) = unbounded();
@@ -453,7 +578,11 @@ impl App {
                 self.refresh_devices();
             }
             ui.horizontal(|ui| {
-                let shown = self.form.device.clone().unwrap_or_else(|| "System default".into());
+                let shown = match (&self.form.device, self.form.missing_device(&self.devices)) {
+                    (_, Some(missing)) => format!("{missing} (not connected)"),
+                    (Some(device), None) => device.clone(),
+                    (None, None) => "System default".into(),
+                };
                 let device = egui::ComboBox::from_id_salt("device").selected_text(shown).width(220.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.form.device, None, "System default");
                     for name in &self.devices {
@@ -636,6 +765,12 @@ fn engine_choice(ui: &mut egui::Ui, id: &str, engine: &mut Engine) -> egui::Resp
 }
 
 impl eframe::App for App {
+    /// Called by eframe on exit and every so often while running.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(storage, FORM_KEY, &self.form.to_save(&self.loaded, &self.launched));
+        eframe::set_value(storage, LOOK_KEY, &self.look);
+    }
+
     /// See-through: the panels paint their own, adjustable background.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
@@ -711,6 +846,147 @@ impl eframe::App for App {
                 break;
             }
         }
+    }
+}
+
+/// Languages in saved settings, as text: "es", or "fr, es" for several, as
+/// earlier versions saved them, so their settings still load. A code no
+/// longer understood is left out.
+mod saved_langs {
+    use crate::translate::Lang;
+
+    fn parse(text: &str) -> Vec<Lang> {
+        let mut langs: Vec<Lang> = Vec::new();
+        for lang in text.split(',').filter_map(Lang::find) {
+            if !langs.contains(&lang) {
+                langs.push(lang);
+            }
+        }
+        langs
+    }
+
+    pub mod one {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        use crate::translate::Lang;
+
+        pub fn serialize<S: Serializer>(lang: &Option<Lang>, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(lang.as_ref().map_or("", Lang::as_str))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Lang>, D::Error> {
+            Ok(super::parse(&String::deserialize(d)?).into_iter().next())
+        }
+    }
+
+    pub mod many {
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        use crate::translate::Lang;
+
+        pub fn serialize<S: Serializer>(langs: &[Lang], s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_str(&langs.iter().map(Lang::as_str).collect::<Vec<_>>().join(", "))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Lang>, D::Error> {
+            Ok(super::parse(&String::deserialize(d)?))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct Saved {
+            #[serde(with = "one")]
+            from: Option<Lang>,
+            #[serde(with = "many")]
+            to: Vec<Lang>,
+        }
+
+        #[test]
+        fn languages_are_saved_as_text_and_bad_codes_are_left_out() {
+            let saved: Saved = serde_json::from_str(r#"{"from": " es", "to": "fr, xx!, de, fr,"}"#).unwrap();
+            assert_eq!(saved.from, Some("es".parse().unwrap()));
+            assert_eq!(saved.to, parse("fr, de"));
+            assert_eq!(serde_json::to_string(&saved).unwrap(), r#"{"from":"es","to":"fr, de"}"#);
+            let none: Saved = serde_json::from_str(r#"{"from": "", "to": ""}"#).unwrap();
+            assert_eq!((none.from, none.to.len()), (None, 0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    fn lang(code: &str) -> Lang {
+        code.parse().unwrap()
+    }
+
+    /// Saved settings: Spanish spoken, into French and German, Opus-MT.
+    fn saved() -> Form {
+        Form { from: Some(lang("es")), to: vec![lang("fr"), lang("de")], engine: Engine::OpusMt, ..Form::default() }
+    }
+
+    #[test]
+    fn a_value_that_cannot_be_read_falls_back_alone() {
+        let text = ron::to_string(&Form { partials: Partials::With(Engine::OpusMt), ..saved() }).unwrap();
+        let back: Form = ron::from_str(&text).unwrap();
+        assert_eq!((back.engine, back.partials), (Engine::OpusMt, Partials::With(Engine::OpusMt)));
+        let broken = text.replace("engine:OpusMt", "engine:Martian").replace("With(OpusMt)", "With(Martian)");
+        assert_ne!(broken, text);
+        let back: Form = ron::from_str(&broken).unwrap();
+        assert_eq!((back.engine, back.partials), (Engine::default(), Partials::default()));
+        assert_eq!((back.from, back.to), (Some(lang("es")), vec![lang("fr"), lang("de")]));
+    }
+
+    #[test]
+    fn from_on_the_command_line_drops_it_from_the_saved_targets() {
+        let mut form = saved();
+        form.apply(&TranslateOverrides { from: Some(lang("fr")), ..Default::default() });
+        assert_eq!(form.to, [lang("de")]);
+        assert!(form.validate(&[]).is_ok());
+        // Given together, both are kept as given.
+        let mut form = saved();
+        form.apply(&TranslateOverrides { from: Some(lang("fr")), to: Some(vec![lang("fr")]), ..Default::default() });
+        assert_eq!(form.to, [lang("fr")]);
+    }
+
+    #[test]
+    fn command_line_flags_are_saved_only_once_changed() {
+        let loaded = saved();
+        let mut form = loaded.clone();
+        let threads = NonZeroU16::new(7).unwrap();
+        form.apply(&TranslateOverrides {
+            to: Some(vec![lang("it")]),
+            engine: Some(Engine::Gemma),
+            opus_threads: Some(threads),
+            ..Default::default()
+        });
+        let launched = form.clone();
+        let (_, settings) = form.validate(&[]).unwrap();
+        assert_eq!(settings.opus.threads, threads);
+        // Left as the flags set them: the saved settings stay.
+        let kept = form.to_save(&loaded, &launched);
+        assert_eq!((kept.to, kept.engine), (loaded.to.clone(), Engine::OpusMt));
+        // Changed by the user: saved.
+        form.engine = Engine::OpusMt;
+        form.to.push(lang("pt"));
+        form.opus_size = OpusSize::Base;
+        let kept = form.to_save(&loaded, &launched);
+        assert_eq!(kept.to, [lang("it"), lang("pt")]);
+        assert_eq!(kept.opus_size, OpusSize::Base);
+    }
+
+    #[test]
+    fn a_missing_device_is_kept_and_the_default_used() {
+        let form = Form { source: SourceKind::Mic, device: Some("USB mic".into()), ..saved() };
+        assert_eq!(form.missing_device(&["Built-in".into()]), Some("USB mic"));
+        assert_eq!(form.missing_device(&["USB mic".into()]), None);
+        let (source, _) = form.validate(&["Built-in".into()]).unwrap();
+        assert!(matches!(source, Source::Microphone { device: None }), "{source:?}");
     }
 }
 

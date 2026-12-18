@@ -16,11 +16,11 @@ Everything runs offline once models are downloaded.
 - **No Docker.** The app needs native audio APIs.
 - **Stacked PRs** with the `gh stack` extension (`gh extension install
   github/gh-stack`). Bottom to top, on `main`, which already holds the
-  pipeline, translators and models (once `feature/livecap`):
+  pipeline, translators and models (once `feature/livecap`) and the caption
+  window, menu bar and tray icon (once `feature/gui`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/gui` | caption window, menu bar, Models panel |
   | `feature/settings` | settings remembered between launches |
   | `feature/packaging` | installers |
 

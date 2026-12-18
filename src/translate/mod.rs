@@ -208,7 +208,7 @@ pub struct GemmaSettings {
 }
 
 /// Which translation engine to use.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
 pub enum Engine {
     /// Apple's on-device Translation framework (macOS 26+).
     #[cfg(target_os = "macos")]
@@ -219,8 +219,18 @@ pub enum Engine {
     Gemma,
 }
 
+/// For finished sentences: Apple's on macOS, TranslateGemma elsewhere.
+impl Default for Engine {
+    fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        return Self::Apple;
+        #[cfg(not(target_os = "macos"))]
+        Self::Gemma
+    }
+}
+
 /// Whether, and with which engine, speech still in progress is translated.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Partials {
     /// Only settled captions are translated.
     Off,
