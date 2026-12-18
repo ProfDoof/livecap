@@ -66,6 +66,9 @@ raw-window-handle = "0.6.2"
 [package.metadata.packager]
 product-name = "livecap"
 identifier = "io.github.profdoof.livecap"
+# Shown as the publisher in Windows' installed-apps list; the default, the
+# identifier's second part, would be "github".
+publisher = "ProfDoof"
 description = "Live captions and translation, on-device"
 homepage = "https://github.com/ProfDoof/livecap"
 before-packaging-command = "cargo build --release"
