@@ -145,6 +145,22 @@ impl ModelStore {
         Ok(OpusMtModel { dir: self.root.join(pair.folder()) })
     }
 
+    /// The Opus-MT model for `from` to `to` in `size`, or in the other size
+    /// where Helsinki-NLP publishes none in `size` (most languages have no
+    /// big model). A size that exists but is not installed is still an error
+    /// that says so.
+    pub fn opus_mt_preferring(&self, size: OpusSize, from: &Lang, to: &Lang) -> Result<OpusMtModel> {
+        let wanted = OpusPair { from: from.clone(), to: to.clone(), size };
+        let other = OpusPair { size: size.other(), ..wanted.clone() };
+        let catalog = self.catalog();
+        let listed = |p: &OpusPair| catalog.find(&Model::OpusMt(p.clone())).is_some();
+        let list_known = catalog.offers().iter().any(|o| matches!(o.model, Model::OpusMt(_)));
+        if !self.has_opus_files(&wanted) && self.has_opus_files(&other) && list_known && !listed(&wanted) {
+            return self.opus_mt(other.size, from, to);
+        }
+        self.opus_mt(size, from, to)
+    }
+
     fn has_opus_files(&self, pair: &OpusPair) -> bool {
         let dir = self.root.join(pair.folder());
         OPUS_FILES.iter().all(|f| dir.join(f).is_file())

@@ -128,7 +128,7 @@ struct TranslateArgs {
     /// CPU threads per language for TranslateGemma, which runs mostly on the GPU.
     #[arg(long, default_value = "4")]
     gemma_threads: NonZeroU16,
-    /// Opus-MT model size.
+    /// Opus-MT model size. For a pair with no model in this size, the other.
     #[arg(long, value_enum, default_value_t = OpusSize::Big)]
     opus_size: OpusSize,
 }
