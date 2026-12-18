@@ -27,6 +27,17 @@ const PARAKEET_DIR: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 const SILERO_FILE: &str = "silero_vad.onnx";
 const GEMMA_DIR: &str = "translategemma-12b-it";
 const GEMMA_FILE: &str = "translategemma-12b-it.Q5_K_M.gguf";
+const VOICE_DIR: &str = "sherpa-onnx-supertonic-3-tts-int8-2026-05-11";
+/// The files of the Supertonic 3 voice.
+const VOICE_FILES: [&str; 7] = [
+    "duration_predictor.int8.onnx",
+    "text_encoder.int8.onnx",
+    "vector_estimator.int8.onnx",
+    "vocoder.int8.onnx",
+    "tts.json",
+    "unicode_indexer.bin",
+    "voice.bin",
+];
 /// The files of an Opus-MT model converted for CTranslate2.
 const OPUS_FILES: [&str; 5] = ["model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm"];
 /// The saved copy of the published Opus-MT list.
@@ -54,6 +65,35 @@ pub struct Parakeet {
 pub struct SpeechModels {
     vad: PathBuf,
     parakeet: Parakeet,
+}
+
+/// The Supertonic 3 voice, known to be on disk.
+pub struct VoiceModel {
+    dir: PathBuf,
+}
+
+impl VoiceModel {
+    pub fn duration_predictor(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[0])
+    }
+    pub fn text_encoder(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[1])
+    }
+    pub fn vector_estimator(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[2])
+    }
+    pub fn vocoder(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[3])
+    }
+    pub fn tts_json(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[4])
+    }
+    pub fn unicode_indexer(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[5])
+    }
+    pub fn voice_styles(&self) -> PathBuf {
+        self.dir.join(VOICE_FILES[6])
+    }
 }
 
 /// Which Opus-MT model family to use.
@@ -198,11 +238,21 @@ impl ModelStore {
         Ok(GemmaModel { gguf })
     }
 
+    /// The voice that speaks translations, if it is installed.
+    pub fn voice(&self) -> Result<VoiceModel> {
+        let dir = self.root.join(VOICE_DIR);
+        if !VOICE_FILES.iter().all(|f| dir.join(f).is_file()) {
+            bail!("the voice is not installed; run `livecap models add voice`");
+        }
+        Ok(VoiceModel { dir })
+    }
+
     pub fn is_installed(&self, model: &Model) -> bool {
         match model {
             Model::Speech => self.speech().is_ok(),
             Model::Gemma => self.translategemma().is_ok(),
             Model::OpusMt(p) => self.opus_mt(p.size, &p.from, &p.to).is_ok(),
+            Model::Voice => self.voice().is_ok(),
         }
     }
 
@@ -213,7 +263,7 @@ impl ModelStore {
             .flatten()
             .flatten()
             .filter_map(|entry| entry.file_name().to_str()?.parse::<Model>().ok())
-            .chain([Model::Speech, Model::Gemma])
+            .chain([Model::Speech, Model::Gemma, Model::Voice])
             .filter(|m| self.is_installed(m))
             .collect();
         models.sort();
