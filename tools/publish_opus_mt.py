@@ -272,7 +272,9 @@ def plan(repo: str) -> list[tuple[str, tuple[str, str, str], str, str]]:
                 revision=sha,
                 expand=True,
             )
-            later = sorted(i.path for i in infos if i.last_commit.date > uploaded[name])
+            # No upload date (its model.bin is not on the Hub): convert it again.
+            at = uploaded.get(name)
+            later = sorted(i.path for i in infos if at is None or i.last_commit.date > at)
             if later:
                 steps.append(("changed", pair, sha, f"{', '.join(later)} changed after it was converted"))
             else:
@@ -391,11 +393,22 @@ def upload(args) -> None:
     (OUT / "README.md").write_text(README.replace("{count}", str(len(cat["models"]))))
     api = HfApi()
     api.create_repo(args.repo, repo_type="model", exist_ok=True)
+    # The models first, in as many commits as upload_large_folder likes, then
+    # catalog.json in a commit of its own. The app reads the catalog at one
+    # commit and takes every file from that same commit, so a commit whose
+    # catalog lists a model must already hold its files.
     api.upload_large_folder(
         repo_id=args.repo,
         repo_type="model",
         folder_path=OUT,
-        ignore_patterns=[".skipped/**", ".staging/**", ".sources/**"],
+        ignore_patterns=[".skipped/**", ".staging/**", ".sources/**", "catalog.json", "README.md"],
+    )
+    api.upload_folder(
+        repo_id=args.repo,
+        repo_type="model",
+        folder_path=OUT,
+        allow_patterns=["catalog.json", "README.md"],
+        commit_message="Update catalog.json",
     )
     print(f"uploaded {len(cat['models'])} models to https://huggingface.co/{args.repo}")
 

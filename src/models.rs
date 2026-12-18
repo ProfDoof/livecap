@@ -232,9 +232,22 @@ impl ModelStore {
     }
 
     /// Downloads the published list of models and saves it for [`Self::catalog`].
+    ///
+    /// The list is read at the repo's latest commit, and the commit is saved
+    /// with it, so each model's files later come from that same commit: a
+    /// model republished since then cannot have a digest the list does not
+    /// match.
     pub fn refresh_catalog(&self) -> Result<Catalog> {
-        let url = format!("https://huggingface.co/{}/resolve/main/{CATALOG_FILE}", catalog::OPUS_REPO);
-        let json = download::text(&url)?;
+        let repo = catalog::OPUS_REPO;
+        let info: serde_json::Value =
+            serde_json::from_str(&download::text(&format!("https://huggingface.co/api/models/{repo}/revision/main"))?)
+                .context("could not read the model list's latest commit")?;
+        let commit = info["sha"].as_str().filter(|c| catalog::is_commit(c)).context("the model list's latest commit is missing")?;
+        let mut json: serde_json::Value =
+            serde_json::from_str(&download::text(&format!("https://huggingface.co/{repo}/resolve/{commit}/{CATALOG_FILE}"))?)
+                .context("could not read the model list")?;
+        json.as_object_mut().context("the model list is not a JSON object")?.insert("commit".into(), commit.into());
+        let json = serde_json::to_string(&json)?;
         let catalog = Catalog::with_opus_mt(&json)?;
         fs::create_dir_all(&self.root).with_context(|| format!("could not create {}", self.root.display()))?;
         fs::write(self.root.join(CATALOG_FILE), json)?;

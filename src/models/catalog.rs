@@ -225,6 +225,12 @@ pub struct Catalog {
 #[derive(Deserialize)]
 struct RawCatalog {
     format: u32,
+    /// The repo commit the catalog was read at. Not in the published file:
+    /// [`super::ModelStore::refresh_catalog`] adds it to the saved copy, so
+    /// files come from the same commit as their digests. Copies saved before
+    /// that have none and use `main`.
+    #[serde(default)]
+    commit: Option<String>,
     models: Vec<RawOpus>,
 }
 
@@ -247,7 +253,7 @@ impl RawOpus {
     /// The offer, if the entry is well formed: a known size, valid language
     /// codes, and exactly the files a model needs, each with a digest. File
     /// names come only from [`OPUS_FILES`], never from the download.
-    fn offer(self) -> Option<Offer> {
+    fn offer(self, revision: &str) -> Option<Offer> {
         let size = match self.size.as_str() {
             "base" => OpusSize::Base,
             "big" => OpusSize::Big,
@@ -263,7 +269,7 @@ impl RawOpus {
             .map(|&name| {
                 let file = self.files.iter().find(|f| f.name == name)?;
                 Some(Part {
-                    url: format!("https://huggingface.co/{OPUS_REPO}/resolve/main/{folder}/{name}"),
+                    url: format!("https://huggingface.co/{OPUS_REPO}/resolve/{revision}/{folder}/{name}"),
                     bytes: file.bytes,
                     sha256: Sha256::parse(&file.sha256)?,
                     unpack: Unpack::File(PathBuf::from(&folder).join(name)),
@@ -287,8 +293,13 @@ impl Catalog {
         if raw.format != 1 {
             bail!("the model list is in a newer format ({}); update livecap", raw.format);
         }
+        let revision = match raw.commit {
+            None => "main".to_owned(),
+            Some(c) if is_commit(&c) => c,
+            Some(c) => bail!("the saved model list names a commit that is not one: {c:?}"),
+        };
         let mut catalog = Self::fixed();
-        let mut opus: Vec<Offer> = raw.models.into_iter().filter_map(RawOpus::offer).collect();
+        let mut opus: Vec<Offer> = raw.models.into_iter().filter_map(|m| m.offer(&revision)).collect();
         opus.sort_by(|a, b| a.model.cmp(&b.model));
         catalog.offers.extend(opus);
         Ok(catalog)
@@ -341,6 +352,12 @@ impl Catalog {
             self.find(&Model::OpusMt(OpusPair { from: from.clone(), to: to.clone(), size }))
         })
     }
+}
+
+/// Whether `s` is a git commit ID, as Hugging Face gives them: 40 lowercase
+/// hex digits. It goes into URLs, so nothing else may.
+pub(super) fn is_commit(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn english() -> Lang {
@@ -428,6 +445,20 @@ mod tests {
         let langs: Vec<String> = catalog.pack_languages().iter().map(Lang::to_string).collect();
         // German has only de-en, so it is not offered as a pack.
         assert_eq!(langs, ["af", "en", "es"]);
+    }
+
+    #[test]
+    fn opus_files_come_from_the_catalogs_commit() {
+        let files: Vec<_> = OPUS_FILES.iter().map(|n| file(n)).collect();
+        let entry = format!(r#"{{"size": "base", "from": "en", "to": "fr", "files": [{}]}}"#, files.join(","));
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let with = |c: &str| format!(r#"{{"format": 1, "commit": {c}, "models": [{entry}]}}"#);
+        let url = |catalog: &Catalog| catalog.find(&"opus-mt-en-fr".parse().unwrap()).unwrap().parts[0].url.clone();
+        let pinned = Catalog::with_opus_mt(&with(&format!("{commit:?}"))).unwrap();
+        assert!(url(&pinned).contains(&format!("/resolve/{commit}/opus-mt-en-fr/")));
+        let unpinned = Catalog::with_opus_mt(&format!(r#"{{"format": 1, "models": [{entry}]}}"#)).unwrap();
+        assert!(url(&unpinned).contains("/resolve/main/"));
+        assert!(Catalog::with_opus_mt(&with(r#""../evil""#)).is_err());
     }
 
     #[test]
