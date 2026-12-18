@@ -207,6 +207,3 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
 - Non-ASCII model folders on Windows work where 8.3 short names exist (see
   Lessons learned). On a volume without them, Opus-MT would still fail in a
   folder outside the ANSI code page.
-- Language packs, chosen in the installer or at first launch: the speech
-  model plus the translation models for the languages picked, downloaded
-  together, so captions work from the start.
