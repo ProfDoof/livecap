@@ -18,12 +18,13 @@ Everything runs offline once models are downloaded.
   github/gh-stack`). Bottom to top, on `main`, which already holds the
   pipeline, translators and models (once `feature/livecap`), the caption
   window, menu bar and tray icon (once `feature/gui`), saved settings
-  (once `feature/settings`), installers (once `feature/packaging`), and
-  debug recordings (once `feature/debug-recordings`):
+  (once `feature/settings`), installers (once `feature/packaging`), debug
+  recordings (once `feature/debug-recordings`), and Speak for me on the
+  command line (once `feature/speak`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/speak` | Speak for me on the command line: translations spoken into a virtual microphone |
+  | `feature/speak-gui` | Speak for me in the window |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -137,7 +138,7 @@ Nothing reaches the disk unless it is saved:
 Each save is a `.wav` and a `.txt` with the captions and a `livecap file`
 command that replays it with the same settings.
 
-## Speaking translations (feature/speak)
+## Speaking translations
 
 `livecap speak --to es --output "BlackHole"` listens to the microphone,
 translates each finished phrase and speaks it into an output device. The
@@ -156,6 +157,15 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   3 s after it was translated is spoken faster (up to 1.25x at 10 s); past
   10 s it is skipped. Lateness counts the audio still queued and the wait for
   the voice. Skipping never cuts off the phrase being heard.
+- In the window (feature/speak-gui): Settings has a "Captions" / "Speak for
+  me" choice. Speaking settings are kept apart from caption settings. The
+  toolbar, the Mac menu bar and the Windows tray menu have Mute, which also
+  drops what is queued; Stop finishes only the phrase being heard. A chosen
+  microphone or output that is unplugged is kept and shown as not connected.
+  Voice preview plays on the default output, for the user's own ears.
+- `LIVECAP_SETTINGS_FILE=<path>` makes the window keep its settings in another
+  file, for trying a build beside the installed app: otherwise the two
+  overwrite each other's settings.
 
 ## Translation engines and defaults
 

@@ -1,6 +1,8 @@
 //! The caption window: an always-on-top, see-through strip of captions and
 //! translations, with a settings panel to choose what to listen to and
-//! which languages to translate into, and which models to download.
+//! which languages to translate into, and which models to download. In
+//! "Speak for me" mode it instead translates the microphone and speaks it
+//! into a virtual microphone, showing what was heard and said.
 
 mod lang_pick;
 mod models_panel;
@@ -9,14 +11,15 @@ use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
-use crossbeam_channel::{Receiver, unbounded};
+use anyhow::{Context, Result, anyhow, bail};
+use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
 use crate::recording::{self, Recent};
-use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update};
+use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
+use crate::speak::{self, SpeakSession, Speaker, Voice};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
@@ -71,6 +74,9 @@ pub fn run(store: ModelStore, overrides: TranslateOverrides, play: Option<PathBu
             .with_transparent(true),
         #[cfg(target_os = "macos")]
         event_loop_builder: Some(Box::new(macos::accessory_app)),
+        // For trying a build beside the installed app without the two
+        // overwriting each other's settings.
+        persistence_path: std::env::var_os("LIVECAP_SETTINGS_FILE").map(PathBuf::from),
         ..Default::default()
     };
     eframe::run_native("livecap", options, Box::new(|cc| Ok(Box::new(App::new(cc, store, &overrides, play)))))
@@ -82,10 +88,80 @@ pub fn run(store: ModelStore, overrides: TranslateOverrides, play: Option<PathBu
 const FORM_KEY: &str = "livecap.form";
 const LOOK_KEY: &str = "livecap.look";
 
+/// What the window does when started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum Mode {
+    /// Caption and translate what is heard.
+    #[default]
+    Captions,
+    /// Translate the microphone and speak it into a virtual microphone.
+    Speak,
+}
+
+/// The "Speak for me" settings, kept apart from the caption settings so
+/// switching modes loses neither.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SpeakForm {
+    /// `None` means the system default microphone.
+    mic: Option<String>,
+    /// `None` until one is chosen, as for `to`.
+    #[serde(with = "saved_langs::one")]
+    from: Option<Lang>,
+    #[serde(with = "saved_langs::one")]
+    to: Option<Lang>,
+    #[serde(deserialize_with = "lenient")]
+    engine: Engine,
+    #[serde(deserialize_with = "lenient")]
+    voice: Speaker,
+    /// The virtual microphone to speak into.
+    output: Option<String>,
+}
+
+impl Default for SpeakForm {
+    fn default() -> Self {
+        Self {
+            mic: None,
+            from: "en".parse().ok(),
+            to: "es".parse().ok(),
+            engine: default_engine(),
+            voice: Speaker::default(),
+            output: None,
+        }
+    }
+}
+
+impl SpeakForm {
+    fn target(&self) -> Result<Lang> {
+        let to = self.to.clone().context("choose a language to speak in")?;
+        if !Voice::speaks(&to) {
+            bail!("the voice cannot speak {to}");
+        }
+        Ok(to)
+    }
+
+    /// The translation settings, and the device to speak into.
+    fn validate(&self) -> Result<(TranslateSettings, String)> {
+        let from = self.from.clone().context("choose the language you speak")?;
+        let to = self.target()?;
+        let output = self.output.clone().context("choose a virtual microphone to speak into")?;
+        let translate = TranslateSettings {
+            languages: Languages::new(from, [to])?,
+            engine: self.engine,
+            partials: Partials::Off,
+            ..TranslateSettings::default()
+        };
+        Ok((translate, output))
+    }
+}
+
 /// The settings as edited in the panel. Checked only when a session starts.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Form {
+    #[serde(deserialize_with = "lenient")]
+    mode: Mode,
+    speak: SpeakForm,
     /// A file to play instead of live audio, from the command line. Never saved.
     #[serde(skip)]
     play: Option<PathBuf>,
@@ -116,6 +192,8 @@ impl Default for Form {
     fn default() -> Self {
         let defaults = TranslateSettings::default();
         Self {
+            mode: Mode::Captions,
+            speak: SpeakForm::default(),
             play: None,
             source: SourceKind::default(),
             device: None,
@@ -247,11 +325,28 @@ struct Active {
     status: Status,
 }
 
+/// A running session of either mode.
+enum Running {
+    Captions(LiveSession),
+    Speaking(SpeakSession),
+}
+
+impl Running {
+    fn stop(&self) {
+        match self {
+            Self::Captions(s) => s.stop(),
+            // The session's thread outlives it here, so only the phrase being
+            // heard is finished; a new session never speaks over the old one.
+            Self::Speaking(s) => s.interrupt(),
+        }
+    }
+}
+
 /// Where a session is. It holds the session until stop is asked for, so
 /// only a running session can be stopped.
 enum Status {
-    Loading(LiveSession),
-    Listening { session: LiveSession, device: String },
+    Loading(Running),
+    Listening { session: Running, device: String },
     /// Stop was asked for; updates keep arriving until `Stopped`.
     Stopping,
 }
@@ -260,6 +355,25 @@ impl Status {
     fn is_running(&self) -> bool {
         !matches!(self, Self::Stopping)
     }
+
+    fn speaking(&self) -> Option<&SpeakSession> {
+        match self {
+            Self::Loading(Running::Speaking(s)) | Self::Listening { session: Running::Speaking(s), .. } => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// What the menu bar menu (macOS) or tray menu (Windows) shows.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MenuState {
+    running: bool,
+    #[cfg(target_os = "macos")]
+    all_spaces: bool,
+    speak_mode: bool,
+    /// `Some` while speaking: whether it is muted.
+    muted: Option<bool>,
 }
 
 struct App {
@@ -273,6 +387,13 @@ struct App {
     look: Look,
     /// Devices for the chosen source kind, the default first.
     devices: Vec<String>,
+    /// Microphones and output devices, for speaking; virtual microphones first.
+    mics: Vec<String>,
+    outputs: Vec<String>,
+    /// Messages from work done off the main thread, such as a voice preview.
+    notes: (Sender<String>, Receiver<String>),
+    /// A voice preview is playing.
+    previewing: Arc<std::sync::atomic::AtomicBool>,
     active: Option<Active>,
     transcript: Transcript,
     /// Target languages of the latest session, in the order they were asked for.
@@ -290,9 +411,9 @@ struct App {
     /// The Spaces setting the window was last given; `None` before the first frame.
     #[cfg(target_os = "macos")]
     spaces_applied: Option<bool>,
-    /// What the menu bar menu last showed: (running, every Space).
+    /// What the menu bar menu last showed.
     #[cfg(target_os = "macos")]
-    menu_shown: Option<(bool, bool)>,
+    menu_shown: Option<MenuState>,
     /// Whether the window was last shown or hidden; `None` before the first frame.
     #[cfg(any(target_os = "macos", windows))]
     window_shown: Option<bool>,
@@ -302,9 +423,9 @@ struct App {
     /// The notification area icon. Without it, closing the window quits.
     #[cfg(windows)]
     tray: Option<windows::Tray>,
-    /// Whether the tray last showed captions as running; `None` before the first frame.
+    /// What the tray last showed; `None` before the first frame.
     #[cfg(windows)]
-    tray_running: Option<bool>,
+    tray_shown: Option<MenuState>,
 }
 
 impl App {
@@ -349,8 +470,12 @@ impl App {
             #[cfg(any(target_os = "macos", windows))]
             quitting: false,
             #[cfg(windows)]
-            tray_running: None,
+            tray_shown: None,
             devices: Vec::new(),
+            mics: Vec::new(),
+            outputs: Vec::new(),
+            notes: unbounded(),
+            previewing: Arc::default(),
             active: None,
             transcript: Transcript::new(KEEP_LINES),
             languages: Vec::new(),
@@ -377,6 +502,24 @@ impl App {
             Ok(names) => self.devices = names,
             Err(e) => self.messages.push(format!("Could not list devices: {e:#}")),
         }
+        match capture::device_names(SourceKind::Mic) {
+            Ok(names) => self.mics = names,
+            Err(e) => self.messages.push(format!("Could not list microphones: {e:#}")),
+        }
+        // Output devices are what system-audio capture lists.
+        match capture::device_names(SourceKind::System) {
+            Ok(mut names) => {
+                names.sort_by_key(|n| !speak::is_virtual_mic(n));
+                self.outputs = names;
+            }
+            Err(e) => self.messages.push(format!("Could not list output devices: {e:#}")),
+        }
+        // A chosen device that is not connected is kept, and shown as such:
+        // it may only be unplugged. Only an output never chosen is filled in.
+        let speak = &mut self.form.speak;
+        if speak.output.is_none() {
+            speak.output = self.outputs.iter().find(|n| speak::is_virtual_mic(n)).cloned();
+        }
     }
 
     /// Starts captions. Whatever stops them from starting is shown in the
@@ -393,29 +536,24 @@ impl App {
             self.show_settings = true;
             return self.messages.push("Download speech recognition under Models first.".into());
         }
-        let (source, translate) = match self.form.validate(&self.devices) {
-            Ok(v) => v,
-            Err(e) => {
-                self.show_settings = true;
-                return self.messages.push(format!("{e:#}"));
-            }
-        };
-        if let Some(device) = self.form.missing_device(&self.devices) {
-            self.messages.push(format!("{device} is not connected, so the system default is used."));
-        }
-        let languages = translate.languages.to().to_vec();
-        let tuning = Tuning::default();
         let (tx, updates) = unbounded();
         let repaint = ctx.clone();
-        let started = LiveSession::start(self.store.clone(), source, translate, tuning, move |u| {
+        let out = move |u| {
             let _ = tx.send(u);
             repaint.request_repaint();
-        });
+        };
+        let started = match self.form.mode {
+            Mode::Captions => self.start_captions(out),
+            Mode::Speak => self.start_speaking(out),
+        };
         match started {
-            Ok(session) => {
+            Ok((session, languages)) => {
                 self.transcript.clear();
                 self.languages = languages;
-                self.recent = Some(session.recent());
+                self.recent = Some(match &session {
+                    Running::Captions(s) => s.recent(),
+                    Running::Speaking(s) => s.recent(),
+                });
                 self.active = Some(Active { updates, status: Status::Loading(session) });
                 self.show_settings = false;
             }
@@ -423,6 +561,85 @@ impl App {
                 self.show_settings = true;
                 self.messages.push(format!("{e:#}"));
             }
+        }
+    }
+
+    /// The file given on the command line, if any, in place of live audio.
+    fn played(&self) -> Option<Source> {
+        self.form.play.as_ref().map(|path| Source::File { path: path.clone(), pace: Pace::Live })
+    }
+
+    fn start_captions(&self, out: impl Fn(Update) + Send + Sync + 'static) -> Result<(Running, Vec<Lang>)> {
+        let (source, translate) = self.form.validate(&self.devices)?;
+        if let Some(device) = self.form.missing_device(&self.devices) {
+            self.notes.0.send(format!("{device} is not connected, so the system default is used.")).ok();
+        }
+        let languages = translate.languages.to().to_vec();
+        let session = LiveSession::start(self.store.clone(), source, translate, Tuning::default(), out)?;
+        Ok((Running::Captions(session), languages))
+    }
+
+    /// Whether a voice is installed, which "Speak for me" needs.
+    fn can_speak(&self) -> bool {
+        self.models.has_voice()
+    }
+
+    fn start_speaking(&self, out: impl Fn(Update) + Send + Sync + 'static) -> Result<(Running, Vec<Lang>)> {
+        if self.store.voice().is_err() {
+            bail!("download the voice under Models first");
+        }
+        let speak = &self.form.speak;
+        let (translate, output) = speak.validate()?;
+        if self.played().is_none() && !self.outputs.contains(&output) {
+            bail!("{output} is not connected: connect it, or choose another device to speak into");
+        }
+        let languages = translate.languages.to().to_vec();
+        let mic = match &speak.mic {
+            Some(mic) if !self.mics.contains(mic) && self.played().is_none() => {
+                self.notes.0.send(format!("{mic} is not connected, so the system default microphone is used.")).ok();
+                None
+            }
+            mic => mic.clone(),
+        };
+        let source = self.played().unwrap_or_else(|| Source::new(SourceKind::Mic, mic));
+        let session = SpeakSession::start(self.store.clone(), source, translate, Tuning::default(), speak.voice, crate::speak::VOICE_THREADS, &output, out)?;
+        if !speak::is_virtual_mic(&session.output) {
+            self.notes.0.send(format!("{} does not look like a virtual microphone, so a meeting app cannot hear it.", session.output)).ok();
+        }
+        Ok((Running::Speaking(session), languages))
+    }
+
+    /// Plays the chosen voice on this computer's speakers or headphones.
+    fn preview_voice(&self) {
+        use std::sync::atomic::Ordering;
+        let speak = &self.form.speak;
+        let lang = match speak.target() {
+            Ok(lang) => lang,
+            Err(e) => return drop(self.notes.0.send(format!("{e:#}"))),
+        };
+        let (store, voice, notes, previewing) = (self.store.clone(), speak.voice, self.notes.0.clone(), self.previewing.clone());
+        previewing.store(true, Ordering::Relaxed);
+        let spawned = std::thread::Builder::new().name("preview".into()).spawn(move || {
+            if let Err(e) = speak::preview(&store, &lang, voice) {
+                let _ = notes.send(format!("Could not preview the voice: {e:#}"));
+            }
+            previewing.store(false, Ordering::Relaxed);
+        });
+        if spawned.is_err() {
+            self.previewing.store(false, Ordering::Relaxed);
+        }
+    }
+
+    fn speaking(&self) -> Option<&SpeakSession> {
+        self.active.as_ref().and_then(|a| a.status.speaking())
+    }
+
+    /// For the Mac menu bar and the Windows tray; the window's own button
+    /// reads the state for its label.
+    #[cfg(any(target_os = "macos", windows))]
+    fn toggle_mute(&self) {
+        if let Some(s) = self.speaking() {
+            s.set_muted(!s.is_muted());
         }
     }
 
@@ -449,6 +666,7 @@ impl App {
     fn stop(&mut self) {
         if let Some(active) = &mut self.active {
             match std::mem::replace(&mut active.status, Status::Stopping) {
+                // A speaking session finishes the phrase being heard on its own thread.
                 Status::Loading(session) | Status::Listening { session, .. } => session.stop(),
                 Status::Stopping => {}
             }
@@ -457,6 +675,7 @@ impl App {
 
     /// Applies whatever the session has reported since the last frame.
     fn drain_updates(&mut self) {
+        self.messages.extend(self.notes.1.try_iter());
         let Some(active) = &mut self.active else { return };
         let mut ended = false;
         for update in active.updates.try_iter() {
@@ -509,6 +728,7 @@ impl App {
                     macos::move_here(frame);
                 }
                 MenuAction::SaveRecording => self.save_recording(),
+                MenuAction::ToggleMute => self.toggle_mute(),
                 MenuAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -527,9 +747,14 @@ impl App {
             macos::set_all_spaces(frame, all);
             self.spaces_applied = Some(all);
         }
-        let shown = (self.active.as_ref().is_some_and(|a| a.status.is_running()), all);
+        let shown = MenuState {
+            running: self.active.as_ref().is_some_and(|a| a.status.is_running()),
+            all_spaces: all,
+            speak_mode: self.form.mode == Mode::Speak,
+            muted: self.speaking().map(SpeakSession::is_muted),
+        };
         if self.menu_shown != Some(shown) {
-            macos::update_menu_bar(shown.0, shown.1);
+            macos::update_menu_bar(shown);
             self.menu_shown = Some(shown);
         }
         // With the menu bar icon to bring it back, the window only needs to be
@@ -559,6 +784,7 @@ impl App {
                 },
                 TrayAction::Settings => self.show_settings = true,
                 TrayAction::SaveRecording => self.save_recording(),
+                TrayAction::ToggleMute => self.toggle_mute(),
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -572,12 +798,16 @@ impl App {
             self.stop();
             self.show_settings = false;
         }
-        let running = self.active.as_ref().is_some_and(|a| a.status.is_running());
-        if self.tray_running != Some(running)
+        let shown = MenuState {
+            running: self.active.as_ref().is_some_and(|a| a.status.is_running()),
+            speak_mode: self.form.mode == Mode::Speak,
+            muted: self.speaking().map(SpeakSession::is_muted),
+        };
+        if self.tray_shown != Some(shown)
             && let Some(tray) = &self.tray
         {
-            tray.show_running(running);
-            self.tray_running = Some(running);
+            tray.show(shown);
+            self.tray_shown = Some(shown);
         }
         // With the tray icon to bring it back, the window only needs to be
         // seen while there are captions to show or settings to change.
@@ -605,6 +835,13 @@ impl App {
                     ui.add_enabled(false, egui::Button::new("■ Stop"));
                 }
             }
+            if let Some(s) = self.speaking() {
+                let muted = s.is_muted();
+                let label = if muted { "🔈 Unmute" } else { "🔇 Mute" };
+                if ui.button(label).on_hover_text("Stop speaking, and drop anything not yet said").clicked() {
+                    s.set_muted(!muted);
+                }
+            }
             ui.toggle_value(&mut self.show_settings, "⚙ Settings");
             if ui.button("Clear").clicked() {
                 self.transcript.clear();
@@ -618,6 +855,11 @@ impl App {
             let status = match self.active.as_ref().map(|a| &a.status) {
                 None => "Stopped".to_owned(),
                 Some(Status::Loading(_)) => "Loading models…".to_owned(),
+                Some(Status::Listening { session: Running::Speaking(s), device }) => {
+                    let to = self.languages.first().map(Lang::to_string).unwrap_or_default();
+                    let muted = if s.is_muted() { " (muted)" } else { "" };
+                    format!("Listening to {device}, speaking {to} into {}{muted}", s.output)
+                }
                 Some(Status::Listening { device, .. }) => format!("Listening to {device}"),
                 Some(Status::Stopping) => "Finishing translations…".to_owned(),
             };
@@ -630,6 +872,133 @@ impl App {
 
     fn settings(&mut self, ui: &mut egui::Ui) {
         let idle = self.active.is_none();
+        ui.add_enabled_ui(idle, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.form.mode, Mode::Captions, "Captions");
+                let can_speak = self.can_speak();
+                ui.add_enabled_ui(can_speak, |ui| {
+                    ui.selectable_value(&mut self.form.mode, Mode::Speak, "Speak for me")
+                        .on_hover_text("Translate what you say and speak it into a meeting app's microphone")
+                        .on_disabled_hover_text("Needs a voice: download one under Models");
+                });
+            });
+            ui.separator();
+        });
+        if self.form.mode == Mode::Speak {
+            ui.add_enabled_ui(idle, |ui| self.speak_settings(ui));
+            ui.separator();
+            let (from, to) = (self.form.speak.from.clone(), self.form.speak.to.clone());
+            self.models.ui(ui, from.as_ref(), to.as_slice(), self.active.is_some());
+        } else {
+            self.caption_settings(ui, idle);
+        }
+        ui.separator();
+        self.look_settings(ui);
+    }
+
+    fn speak_settings(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Speak for me");
+        ui.label(RichText::new("Translates what you say and speaks it into a virtual microphone for meeting apps.").weak());
+        if let Some(path) = &self.form.play {
+            ui.label(format!("Playing {}", path.display()));
+        }
+        let heard = self.heard_options();
+        let mut into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
+        into.retain(Voice::speaks);
+        let connected = |name: &String, devices: &[String]| {
+            if devices.contains(name) { name.clone() } else { format!("{name} (not connected)") }
+        };
+        let (mut more_from, mut more_into) = (None, None);
+        let speak = &mut self.form.speak;
+        let (mut refresh, mut preview) = (false, false);
+        let busy = self.previewing.load(std::sync::atomic::Ordering::Relaxed);
+        egui::Grid::new("speak").num_columns(2).show(ui, |ui| {
+            let label = ui.label("Microphone");
+            ui.horizontal(|ui| {
+                let shown = speak.mic.as_ref().map_or_else(|| "System default".into(), |m| connected(m, &self.mics));
+                let mic = egui::ComboBox::from_id_salt("mic").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut speak.mic, None, "System default");
+                    for name in &self.mics {
+                        ui.selectable_value(&mut speak.mic, Some(name.clone()), name);
+                    }
+                });
+                mic.response.labelled_by(label.id);
+                refresh |= refresh_button(ui).clicked();
+            });
+            ui.end_row();
+            let label = ui.label("You speak");
+            more_from = lang_pick::one(ui, "speak-from", &label, &mut speak.from, &heard, heard.is_empty().then_some("Download speech recognition…"));
+            ui.end_row();
+            let label = ui.label("Speak in");
+            more_into = lang_pick::one(ui, "speak-to", &label, &mut speak.to, &into, Some("For more languages…"));
+            ui.end_row();
+            let label = ui.label("Engine");
+            engine_choice(ui, "speak-engine", &mut speak.engine).labelled_by(label.id);
+            ui.end_row();
+            let voice_label = ui.label("Voice");
+            ui.horizontal(|ui| {
+                let voice = egui::ComboBox::from_id_salt("voice").selected_text(format!("Voice {}", speak.voice)).show_ui(ui, |ui| {
+                    for v in Speaker::all() {
+                        ui.selectable_value(&mut speak.voice, v, format!("Voice {v}"));
+                    }
+                });
+                voice.response.labelled_by(voice_label.id);
+                preview = ui
+                    .add_enabled(!busy, egui::Button::new("▶ Preview"))
+                    .on_hover_text("Hear this voice on your own speakers or headphones")
+                    .clicked();
+            });
+            ui.end_row();
+            let label = ui.label("Speak into");
+            let shown = speak.output.as_ref().map_or_else(|| "Choose…".into(), |o| connected(o, &self.outputs));
+            let output = egui::ComboBox::from_id_salt("output").selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                for name in &self.outputs {
+                    let label = if speak::is_virtual_mic(name) { format!("{name}  (virtual mic)") } else { name.clone() };
+                    ui.selectable_value(&mut speak.output, Some(name.clone()), label);
+                }
+            });
+            output.response.labelled_by(label.id);
+            ui.end_row();
+        });
+        if refresh {
+            self.refresh_devices();
+        }
+        if preview {
+            self.preview_voice();
+        }
+        if more_from.is_some() {
+            self.models.reveal("");
+        }
+        if let Some(search) = more_into {
+            self.models.reveal(&search);
+        }
+        let warn = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(Color32::from_rgb(255, 190, 90)));
+        match &self.form.speak.output {
+            None => {
+                warn(
+                    ui,
+                    "No virtual microphone found. Install BlackHole (Mac) or VB-CABLE (Windows), then press ⟳.".into(),
+                );
+            }
+            Some(o) if !self.outputs.contains(o) => {
+                warn(ui, format!("{o} is not connected. Connect it and press ⟳, or choose another device."));
+            }
+            Some(o) if !speak::is_virtual_mic(o) => {
+                warn(ui, format!("{o} is not a virtual microphone, so a meeting app cannot hear it."));
+            }
+            Some(o) => {
+                ui.label(
+                    RichText::new(format!(
+                        "In the meeting app, choose {o} as the microphone. Wear headphones, so other people's \
+                         voices are not translated as yours."
+                    ))
+                    .weak(),
+                );
+            }
+        }
+    }
+
+    fn caption_settings(&mut self, ui: &mut egui::Ui, idle: bool) {
         ui.add_enabled_ui(idle, |ui| {
             let listen = ui.heading("Listen to");
             if let Some(path) = &self.form.play {
@@ -664,7 +1033,7 @@ impl App {
 
             ui.separator();
             ui.heading("Translate");
-            let (heard, into) = (self.heard_options(), self.into_options());
+            let (heard, into) = (self.heard_options(), self.into_options(self.form.from.as_ref(), self.form.engine));
             let mut more = None;
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
                 let label = ui.label("Spoken language");
@@ -706,8 +1075,9 @@ impl App {
 
         ui.separator();
         self.models.ui(ui, self.form.from.as_ref(), &self.form.to, self.active.is_some());
+    }
 
-        ui.separator();
+    fn look_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Look");
         ui.add(egui::Slider::new(&mut self.look.font_size, 12.0..=48.0).text("Text size"));
         ui.add(egui::Slider::new(&mut self.look.opacity, 0.0..=1.0).text("Background"));
@@ -765,9 +1135,8 @@ impl App {
     /// The languages the chosen engine can translate the spoken language
     /// into with what is downloaded: any, for TranslateGemma or Apple
     /// Translation; for Opus-MT, those with a model from the spoken language.
-    fn into_options(&self) -> Vec<Lang> {
-        let from = self.form.from.as_ref();
-        let any = match self.form.engine {
+    fn into_options(&self, from: Option<&Lang>, engine: Engine) -> Vec<Lang> {
+        let any = match engine {
             #[cfg(target_os = "macos")]
             Engine::Apple => true,
             Engine::Gemma => self.models.installed().contains(&Model::Gemma),
@@ -849,6 +1218,11 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.drain_updates();
         self.models.poll();
+        // Speaking needs a voice: without one (never downloaded, or deleted),
+        // the window shows captions.
+        if self.form.mode == Mode::Speak && self.active.is_none() && !self.can_speak() {
+            self.form.mode = Mode::Captions;
+        }
         #[cfg(target_os = "macos")]
         self.menu_bar(ctx, frame);
         #[cfg(windows)]
@@ -1072,7 +1446,7 @@ mod macos {
         fn livecap_move_here(view: *mut std::ffi::c_void);
         fn livecap_set_shown(view: *mut std::ffi::c_void, shown: bool);
         fn livecap_menu_bar_install(callback: extern "C" fn(i32));
-        fn livecap_menu_bar_update(running: bool, all_spaces: bool);
+        fn livecap_menu_bar_update(running: bool, all_spaces: bool, speak_mode: bool, can_mute: bool, muted: bool);
         fn livecap_show_error(message: *const std::ffi::c_char);
     }
 
@@ -1091,6 +1465,7 @@ mod macos {
         Settings,
         Quit,
         SaveRecording,
+        ToggleMute,
     }
 
     impl MenuAction {
@@ -1102,6 +1477,7 @@ mod macos {
                 4 => Self::Settings,
                 5 => Self::Quit,
                 6 => Self::SaveRecording,
+                7 => Self::ToggleMute,
                 _ => return None,
             })
         }
@@ -1138,9 +1514,10 @@ mod macos {
         std::mem::take(&mut *ACTIONS.lock().unwrap())
     }
 
-    pub fn update_menu_bar(running: bool, all_spaces: bool) {
+    pub fn update_menu_bar(state: super::MenuState) {
+        let super::MenuState { running, all_spaces, speak_mode, muted } = state;
         // SAFETY: called on the main thread.
-        unsafe { livecap_menu_bar_update(running, all_spaces) }
+        unsafe { livecap_menu_bar_update(running, all_spaces, speak_mode, muted.is_some(), muted == Some(true)) }
     }
 
     pub fn set_all_spaces(frame: &eframe::Frame, all: bool) {
@@ -1178,7 +1555,7 @@ mod windows {
     use anyhow::{Context as _, Result};
     use eframe::egui;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow};
 
@@ -1188,6 +1565,7 @@ mod windows {
         ToggleCaptions,
         Settings,
         SaveRecording,
+        ToggleMute,
         Quit,
     }
 
@@ -1198,6 +1576,7 @@ mod windows {
     pub struct Tray {
         icon: TrayIcon,
         toggle: MenuItem,
+        mute: CheckMenuItem,
     }
 
     impl Tray {
@@ -1205,12 +1584,15 @@ mod windows {
         pub fn new(ctx: &egui::Context) -> Result<Self> {
             let toggle = MenuItem::new("Start captions", true, None);
             let settings = MenuItem::new("Settings…", true, None);
+            // Only while speaking (see `show`).
+            let mute = CheckMenuItem::new("Mute speaking", false, false, None);
             let save = MenuItem::new("Save the last minute of audio", true, None);
             let quit = MenuItem::new("Quit livecap", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&toggle, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
-            let ids: [(MenuId, TrayAction); 4] = [
+            menu.append_items(&[&toggle, &mute, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 5] = [
                 (toggle.id().clone(), TrayAction::ToggleCaptions),
+                (mute.id().clone(), TrayAction::ToggleMute),
                 (settings.id().clone(), TrayAction::Settings),
                 (save.id().clone(), TrayAction::SaveRecording),
                 (quit.id().clone(), TrayAction::Quit),
@@ -1230,19 +1612,29 @@ mod windows {
                 }
             }));
             let icon = TrayIconBuilder::new()
-                .with_icon(icon(false)?)
+                .with_icon(icon(Look::Idle)?)
                 .with_tooltip("livecap")
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
                 .build()
                 .context("could not add the icon")?;
-            Ok(Self { icon, toggle })
+            Ok(Self { icon, toggle, mute })
         }
 
-        pub fn show_running(&self, running: bool) {
-            self.toggle.set_text(if running { "Stop captions" } else { "Start captions" });
-            let _ = self.icon.set_tooltip(Some(if running { "livecap: captions on" } else { "livecap" }));
-            if let Ok(icon) = icon(running) {
+        pub fn show(&self, state: super::MenuState) {
+            let super::MenuState { running, speak_mode, muted } = state;
+            let what = if speak_mode { "speaking" } else { "captions" };
+            self.toggle.set_text(if running { format!("Stop {what}") } else { format!("Start {what}") });
+            // Muda cannot hide an item, so Mute is greyed out unless speaking.
+            self.mute.set_enabled(muted.is_some());
+            self.mute.set_checked(muted == Some(true));
+            let (look, tooltip) = match (running, muted) {
+                (false, _) => (Look::Idle, "livecap".to_string()),
+                (true, Some(true)) => (Look::Muted, "livecap: speaking, muted".to_string()),
+                (true, _) => (Look::Running, format!("livecap: {what} on")),
+            };
+            let _ = self.icon.set_tooltip(Some(tooltip));
+            if let Ok(icon) = icon(look) {
                 let _ = self.icon.set_icon(Some(icon));
             }
         }
@@ -1254,7 +1646,7 @@ mod windows {
         ACTIONS.lock().unwrap().push(action);
         match action {
             TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
-            TrayAction::SaveRecording | TrayAction::Quit => {}
+            TrayAction::SaveRecording | TrayAction::ToggleMute | TrayAction::Quit => {}
         }
         repaint.request_repaint();
     }
@@ -1289,17 +1681,31 @@ mod windows {
         }
     }
 
-    /// The icon: a speech bubble with two lines of caption, grey while idle
-    /// and blue while captions run, so it reads on light and dark taskbars.
-    fn icon(running: bool) -> Result<Icon> {
-        Icon::from_rgba(icon_pixels(running), ICON_SIZE, ICON_SIZE).context("could not make the icon")
+    /// What the icon shows.
+    #[derive(Clone, Copy)]
+    enum Look {
+        Idle,
+        Running,
+        /// Speaking, muted.
+        Muted,
+    }
+
+    /// The icon: a speech bubble with two lines of caption, grey while idle,
+    /// blue while captions or speaking run and amber while muted, so it reads
+    /// on light and dark taskbars.
+    fn icon(look: Look) -> Result<Icon> {
+        Icon::from_rgba(icon_pixels(look), ICON_SIZE, ICON_SIZE).context("could not make the icon")
     }
 
     const ICON_SIZE: u32 = 32;
 
     /// RGBA pixels of the icon, `ICON_SIZE` square.
-    fn icon_pixels(running: bool) -> Vec<u8> {
-        let fill: [u8; 4] = if running { [0x25, 0x63, 0xeb, 0xff] } else { [0x6b, 0x72, 0x80, 0xff] };
+    fn icon_pixels(look: Look) -> Vec<u8> {
+        let fill: [u8; 4] = match look {
+            Look::Idle => [0x6b, 0x72, 0x80, 0xff],
+            Look::Running => [0x25, 0x63, 0xeb, 0xff],
+            Look::Muted => [0xd9, 0x77, 0x06, 0xff],
+        };
         let line: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
         let size = ICON_SIZE as i32;
         let mut pixels = vec![0u8; (size * size * 4) as usize];
@@ -1338,13 +1744,14 @@ mod windows {
 
         #[test]
         fn icon_has_bubble_lines_and_clear_corners() {
-            let pixels = icon_pixels(false);
+            let pixels = icon_pixels(Look::Idle);
             assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
             let at = |x: u32, y: u32| &pixels[((y * ICON_SIZE + x) * 4) as usize..][..4];
             assert_eq!(at(0, 0)[3], 0, "corner is see-through");
             assert_eq!(at(3, 6), [0x6b, 0x72, 0x80, 0xff], "bubble is filled");
             assert_eq!(at(10, 11), [0xff; 4], "caption line is white");
-            assert_ne!(icon_pixels(true), pixels, "running looks different");
+            assert_ne!(icon_pixels(Look::Running), pixels, "running looks different");
+            assert_ne!(icon_pixels(Look::Muted), icon_pixels(Look::Running), "muted looks different");
         }
     }
 }

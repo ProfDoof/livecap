@@ -80,14 +80,13 @@ pub struct Output {
     _stream: cpal::Stream,
     queue: Queue,
     format: DeviceFormat,
-    pub device_name: String,
 }
 
 impl Output {
-    /// Opens the output device whose name matches `wanted`.
-    pub fn open(wanted: &str) -> Result<Self> {
+    /// Opens the output device whose name matches `wanted`, or the default.
+    pub fn open(wanted: Option<&str>) -> Result<Self> {
         let host = cpal::default_host();
-        let device = pick(host.output_devices()?, None, Some(wanted), "output")?;
+        let device = pick(host.output_devices()?, host.default_output_device(), wanted, "output")?;
         let supported = device.default_output_config().context("the output device has no default format")?;
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
@@ -105,7 +104,7 @@ impl Output {
         }
         .context("could not open the output device")?;
         stream.play().context("could not start the output device")?;
-        Ok(Self { _stream: stream, queue, format, device_name: format!("{} ({format})", device) })
+        Ok(Self { _stream: stream, queue, format })
     }
 
     /// Queues speech to be heard after anything already queued.
@@ -131,6 +130,13 @@ impl Output {
     /// heard, so nobody hears half a word. Returns how many were dropped.
     pub fn skip_waiting(&self) -> usize {
         self.queue.lock().unwrap().skip_waiting()
+    }
+
+    /// Drops everything not yet heard, even the rest of the phrase being heard.
+    pub fn clear(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        queue.samples.clear();
+        queue.phrases.clear();
     }
 
     fn duration(&self, samples: usize) -> Duration {
