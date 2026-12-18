@@ -166,8 +166,10 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
     skipped while the window is on another Space.
 - **Checking the window on Windows:** `tools\capture-window.ps1 -ProcessId
   <pid> -Out x.png` saves the window as an image, and `CloseMainWindow()`
-  closes it like its close button. Neither takes over the screen, which the
-  person at the computer may be using.
+  closes it like its close button. `tools\ui-automation.ps1` lists the
+  window's controls and presses, ticks, opens or types into them through UI
+  Automation, as a screen reader would. None of these takes over the screen,
+  which the person at the computer may be using.
 - **Windows tray icon:** the notification area icon (`tray-icon` crate)
   stands in for the menu bar icon. A hidden window gets no frames, so a tray
   click that needs the window shows it at once, with `ShowWindow`, and the
