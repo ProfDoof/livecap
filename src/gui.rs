@@ -997,7 +997,7 @@ impl App {
         }
         let heard = self.heard_options();
         let mut into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
-        into.retain(speak::some_voice_speaks);
+        into.retain(|l| speak::some_voice_speaks(l) || self.system_voices.iter().any(|v| v.speaks(l)));
         let connected = |name: &String, devices: &[String]| {
             if devices.contains(name) { name.clone() } else { format!("{name} (not connected)") }
         };
