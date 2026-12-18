@@ -1,6 +1,7 @@
 //! The Models section of the settings panel: what is installed, what can be
 //! downloaded, and downloads in progress. Downloads run on their own threads
-//! and keep going while captions run.
+//! and keep going while captions run. Also the first launch's choice of
+//! language packs (see [`Setup`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -45,6 +46,56 @@ enum Event {
     List(Result<Catalog, String>),
     Progress(Model, Progress),
     Finished(Model, Result<(), anyhow::Error>),
+}
+
+/// The first launch's choice of language packs: speech recognition, and
+/// Opus-MT between English and each language chosen, downloaded together so
+/// captions work from the start (see `Catalog::language_pack`).
+pub struct Setup {
+    chosen: BTreeSet<Lang>,
+    gemma: bool,
+    search: String,
+    /// What the Download button asked for; empty while choosing.
+    requested: Vec<Model>,
+}
+
+/// Where the first launch's setup stands.
+pub enum SetupOutcome {
+    Choosing,
+    /// Everything chosen is installed.
+    Done { languages: Vec<Lang>, gemma: bool },
+    /// The person chose to pick models in the Models section instead.
+    Skipped,
+}
+
+impl Setup {
+    pub fn new() -> Self {
+        Self {
+            chosen: BTreeSet::new(),
+            // On Windows TranslateGemma translates finished sentences by
+            // default; on the Mac, Apple Translation does.
+            gemma: cfg!(windows),
+            search: String::new(),
+            requested: Vec::new(),
+        }
+    }
+}
+
+/// A language as shown in lists: "Spanish (es)".
+fn lang_label(lang: &Lang) -> String {
+    match lang.english_name() {
+        Some(name) => format!("{name} ({lang})"),
+        None => lang.to_string(),
+    }
+}
+
+/// Whether an installed model's row offers Delete.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deletable {
+    Yes,
+    /// Offered, but off: the running session may be using it.
+    WhenStopped,
+    No,
 }
 
 /// What a click asked for, done once drawing has finished with `self`.
@@ -145,6 +196,7 @@ impl ModelsPanel {
     /// while captions run, as the running session may be using the model.
     pub fn ui(&mut self, ui: &mut egui::Ui, from: &str, to: &str, captions_running: bool) {
         let mut actions = Vec::new();
+        let deletable = if captions_running { Deletable::WhenStopped } else { Deletable::Yes };
         let header = egui::CollapsingHeader::new(RichText::new("Models").heading()).default_open(!self.has_speech());
         header.show(ui, |ui| {
             match &self.list_status {
@@ -158,7 +210,7 @@ impl ModelsPanel {
                 }
             }
             for model in [Model::Speech, Model::Gemma] {
-                self.row(ui, &model, &mut actions, captions_running);
+                self.row(ui, &model, &mut actions, deletable);
             }
 
             ui.add_space(4.0);
@@ -182,7 +234,7 @@ impl ModelsPanel {
                     ui.label(RichText::new(format!("No Opus-MT model for {from} → {to}")).weak());
                 }
                 for model in known {
-                    self.row(ui, &model, &mut actions, captions_running);
+                    self.row(ui, &model, &mut actions, deletable);
                     shown.insert(model);
                 }
             }
@@ -194,7 +246,7 @@ impl ModelsPanel {
                 .cloned()
                 .collect();
             for model in others {
-                self.row(ui, &model, &mut actions, captions_running);
+                self.row(ui, &model, &mut actions, deletable);
                 shown.insert(model);
             }
 
@@ -217,14 +269,18 @@ impl ModelsPanel {
                     ui.label(RichText::new(format!("No Opus-MT models for {query}")).weak());
                 }
                 for model in found {
-                    self.row(ui, &model, &mut actions, captions_running);
+                    self.row(ui, &model, &mut actions, deletable);
                 }
             }
         });
 
+        self.act(actions, ui.ctx());
+    }
+
+    fn act(&mut self, actions: Vec<Action>, ctx: &egui::Context) {
         for action in actions {
             match action {
-                Action::Download(offer) => self.download(offer, ui.ctx()),
+                Action::Download(offer) => self.download(offer, ctx),
                 Action::Cancel(model) => {
                     if let Some(d) = self.downloads.get(&model) {
                         d.cancel.store(true, Ordering::Relaxed);
@@ -240,12 +296,134 @@ impl ModelsPanel {
         }
     }
 
+    /// The models a setup's choice needs that are not installed yet.
+    fn setup_models(&self, setup: &Setup) -> Vec<Offer> {
+        let english: Lang = "en".parse().expect("en is a language code");
+        let mut offers: Vec<Offer> = Vec::new();
+        let packs = std::iter::once(&english).chain(&setup.chosen).flat_map(|l| self.catalog.language_pack(l));
+        let gemma = setup.gemma.then(|| self.catalog.find(&Model::Gemma)).flatten();
+        for offer in packs.chain(gemma) {
+            if !self.installed.contains(&offer.model) && !offers.iter().any(|o| o.model == offer.model) {
+                offers.push(offer.clone());
+            }
+        }
+        offers
+    }
+
+    /// Draws the first launch's choice of language packs, then their
+    /// downloads, in place of the captions.
+    pub fn setup_ui(&mut self, ui: &mut egui::Ui, setup: &mut Setup) -> SetupOutcome {
+        ui.heading("Get started");
+        if setup.requested.is_empty() {
+            return self.choose_packs(ui, setup);
+        }
+        let mut actions = Vec::new();
+        ui.label("Downloading. You can close the window; downloads go on in the background.");
+        ui.add_space(4.0);
+        for model in setup.requested.clone() {
+            self.row(ui, &model, &mut actions, Deletable::No);
+        }
+        let failed: Vec<Model> = setup.requested.iter().filter(|m| self.failures.contains_key(*m)).cloned().collect();
+        let busy = setup.requested.iter().any(|m| self.downloads.contains_key(m));
+        ui.horizontal(|ui| {
+            if !failed.is_empty() && !busy && ui.button("Try again").clicked() {
+                for model in &failed {
+                    if let Some(offer) = self.catalog.find(model) {
+                        actions.push(Action::Download(offer.clone()));
+                    }
+                }
+            }
+            if ui.button("Back").on_hover_text("Stop, and choose again. Downloading again continues from here.").clicked() {
+                for model in &setup.requested {
+                    actions.push(Action::Cancel(model.clone()));
+                }
+                setup.requested.clear();
+            }
+        });
+        self.act(actions, ui.ctx());
+        if setup.requested.iter().all(|m| self.installed.contains(m)) {
+            return SetupOutcome::Done {
+                languages: setup.chosen.iter().cloned().collect(),
+                gemma: setup.gemma,
+            };
+        }
+        SetupOutcome::Choosing
+    }
+
+    fn choose_packs(&mut self, ui: &mut egui::Ui, setup: &mut Setup) -> SetupOutcome {
+        ui.label("Choose the languages to translate to and from English. Speech recognition, which captions need, comes with them.");
+        let offers = self.setup_models(setup);
+        let total: u64 = offers.iter().map(|o| o.bytes).sum();
+        let mut outcome = SetupOutcome::Choosing;
+        // The buttons first, so they are in view however small the window.
+        ui.horizontal(|ui| {
+            let label = if offers.is_empty() { "Done".to_owned() } else { format!("Download {}", size(total)) };
+            if ui.button(RichText::new(label).strong()).clicked() {
+                if offers.is_empty() {
+                    outcome = SetupOutcome::Done { languages: setup.chosen.iter().cloned().collect(), gemma: setup.gemma };
+                }
+                setup.requested = offers.iter().map(|o| o.model.clone()).collect();
+                for offer in &offers {
+                    self.download(offer.clone(), ui.ctx());
+                }
+            }
+            if ui.button("Skip").on_hover_text("Choose models yourself, under Models in the settings").clicked() {
+                outcome = SetupOutcome::Skipped;
+            }
+            if let Some(gemma) = self.catalog.find(&Model::Gemma) {
+                ui.checkbox(&mut setup.gemma, format!("TranslateGemma, the best translations ({})", size(gemma.bytes)))
+                    .on_hover_text(
+                        "One model for every language. Runs on the graphics card, which needs about 10 GB of memory. \
+                         Without it, Opus-MT translates.",
+                    );
+            }
+        });
+        let english: Lang = "en".parse().expect("en is a language code");
+        let mut langs: Vec<Lang> = self.catalog.pack_languages().into_iter().filter(|l| *l != english).collect();
+        if langs.is_empty() {
+            match &self.list_status {
+                ListStatus::Saved { error } => {
+                    ui.label(RichText::new("Could not get the list of languages; captions in English only for now.").weak())
+                        .on_hover_text(error);
+                }
+                _ => {
+                    ui.label(RichText::new("Getting the list of languages…").weak());
+                }
+            }
+            return outcome;
+        }
+        langs.sort_by_key(lang_label);
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut setup.search).hint_text("Find a language").desired_width(200.0));
+            if !setup.chosen.is_empty() {
+                let names: Vec<String> = setup.chosen.iter().map(lang_label).collect();
+                ui.label(RichText::new(names.join(", ")).weak());
+            }
+        });
+        let query = setup.search.trim().to_lowercase();
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for lang in langs.iter().filter(|l| query.is_empty() || lang_label(l).to_lowercase().contains(&query)) {
+                    let mut on = setup.chosen.contains(lang);
+                    if ui.checkbox(&mut on, lang_label(lang)).changed() {
+                        if on {
+                            setup.chosen.insert(lang.clone());
+                        } else {
+                            setup.chosen.remove(lang);
+                        }
+                    }
+                }
+            });
+        });
+        outcome
+    }
+
     /// Whether a model is installed or can be downloaded.
     fn known(&self, model: &Model) -> bool {
         self.installed.contains(model) || self.catalog.find(model).is_some()
     }
 
-    fn row(&self, ui: &mut egui::Ui, model: &Model, actions: &mut Vec<Action>, captions_running: bool) {
+    fn row(&self, ui: &mut egui::Ui, model: &Model, actions: &mut Vec<Action>, deletable: Deletable) {
         let offer = self.catalog.find(model);
         ui.horizontal(|ui| {
             ui.label(describe(model));
@@ -260,11 +438,13 @@ impl ModelsPanel {
                 }
             } else if self.installed.contains(model) {
                 ui.label(RichText::new("✓").color(Color32::from_rgb(120, 220, 140)));
-                let delete = ui
-                    .add_enabled(!captions_running, egui::Button::new("Delete").small())
-                    .on_disabled_hover_text("Stop captions first");
-                if delete.clicked() {
-                    actions.push(Action::Delete(model.clone()));
+                if deletable != Deletable::No {
+                    let delete = ui
+                        .add_enabled(deletable == Deletable::Yes, egui::Button::new("Delete").small())
+                        .on_disabled_hover_text("Stop captions first");
+                    if delete.clicked() {
+                        actions.push(Action::Delete(model.clone()));
+                    }
                 }
             } else if let Some(offer) = offer
                 && ui.small_button("Download").clicked()

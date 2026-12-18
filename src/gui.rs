@@ -18,7 +18,7 @@ use crate::session::{LiveSession, TranslateSettings, Update};
 use crate::transcribe::Tuning;
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
-use models_panel::ModelsPanel;
+use models_panel::{ModelsPanel, Setup, SetupOutcome};
 
 /// How many settled lines to keep on screen and in memory.
 const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
@@ -128,6 +128,9 @@ struct App {
     messages: Vec<String>,
     show_settings: bool,
     models: ModelsPanel,
+    /// The first launch's choice of language packs, shown in place of the
+    /// captions until speech recognition is installed or it is skipped.
+    setup: Option<Setup>,
     /// The Spaces setting the window was last given; `None` before the first frame.
     #[cfg(target_os = "macos")]
     spaces_applied: Option<bool>,
@@ -166,8 +169,10 @@ impl App {
             opus_size: settings.opus.size,
         };
         let autostart = form.play.is_some();
+        let models = ModelsPanel::new(store.clone(), &cc.egui_ctx);
         let mut app = Self {
-            models: ModelsPanel::new(store.clone(), &cc.egui_ctx),
+            setup: (!models.has_speech()).then(Setup::new),
+            models,
             store,
             form,
             look: Look {
@@ -588,6 +593,29 @@ impl eframe::App for App {
         let alpha = (self.look.opacity * 255.0).round() as u8;
         let background = Color32::from_black_alpha(alpha);
 
+        if let Some(mut setup) = self.setup.take() {
+            let outcome = egui::CentralPanel::no_frame()
+                .frame(egui::Frame::new().fill(Color32::from_black_alpha(alpha.max(200))).inner_margin(12.0))
+                .show(ui, |ui| self.models.setup_ui(ui, &mut setup))
+                .inner;
+            match outcome {
+                SetupOutcome::Choosing => self.setup = Some(setup),
+                SetupOutcome::Skipped => {}
+                SetupOutcome::Done { languages, gemma } => {
+                    // Translate into what was chosen, unless "Into" was already set.
+                    if self.form.to.trim().is_empty() {
+                        self.form.to = languages.iter().map(Lang::to_string).collect::<Vec<_>>().join(", ");
+                    }
+                    if gemma {
+                        self.form.engine = Engine::Gemma;
+                    } else if self.form.engine == Engine::Gemma {
+                        // Not downloaded, so Opus-MT, which the packs bring.
+                        self.form.engine = Engine::OpusMt;
+                    }
+                }
+            }
+            return;
+        }
         egui::Panel::top("toolbar")
             .frame(egui::Frame::new().fill(background).inner_margin(6.0))
             .show(ui, |ui| self.toolbar(ui));
