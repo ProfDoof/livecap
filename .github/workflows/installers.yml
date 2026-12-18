@@ -53,7 +53,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      # No build cache: a restored one keeps the record that sherpa-onnx's
+      # build script ran, but not the library it copied next to the binary,
+      # so linking fails. Installers come from clean builds.
 
       # llama.cpp's Vulkan backend, used by TranslateGemma on Windows.
       - name: Install the Vulkan SDK
