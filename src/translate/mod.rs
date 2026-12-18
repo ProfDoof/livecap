@@ -76,6 +76,42 @@ impl Lang {
         let table = gemma_langs::LANGUAGES;
         table.binary_search_by(|(code, _)| code.cmp(&self.as_str())).ok().map(|i| table[i].1)
     }
+
+    /// As shown in lists: "Spanish (es)", or the code alone if its name is unknown.
+    pub fn label(&self) -> String {
+        match self.english_name() {
+            Some(name) => format!("{name} ({self})"),
+            None => self.to_string(),
+        }
+    }
+
+    /// Whether a search, in lower case, finds this language by name or code.
+    pub fn matches(&self, query: &str) -> bool {
+        query.is_empty() || self.label().to_lowercase().contains(query)
+    }
+
+    /// A language as typed: an English name such as "spanish", or a code.
+    pub fn find(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let by_name = gemma_langs::LANGUAGES
+            .iter()
+            .find(|(code, name)| !code.contains('-') && name.eq_ignore_ascii_case(text));
+        match by_name {
+            Some((code, _)) => code.parse().ok(),
+            None => text.parse().ok(),
+        }
+    }
+
+    /// Every language with a name of its own (no regional variants), by name.
+    pub fn named() -> Vec<Self> {
+        let mut langs: Vec<Self> = gemma_langs::LANGUAGES
+            .iter()
+            .filter(|(code, _)| !code.contains('-'))
+            .filter_map(|(code, _)| code.parse().ok())
+            .collect();
+        langs.sort_by_key(Self::label);
+        langs
+    }
 }
 
 impl std::fmt::Display for Lang {
@@ -422,6 +458,21 @@ mod tests {
         assert_eq!("es".parse::<Lang>().unwrap().english_name(), Some("Spanish"));
         assert_eq!("zh-Hans".parse::<Lang>().unwrap().english_name(), Some("Chinese"));
         assert_eq!("xx".parse::<Lang>().unwrap().english_name(), None);
+    }
+
+    #[test]
+    fn languages_are_found_by_name_or_code() {
+        let es: Lang = "es".parse().unwrap();
+        assert_eq!(es.label(), "Spanish (es)");
+        assert!(es.matches("span") && es.matches("(es") && es.matches(""));
+        assert!(!es.matches("french"));
+        assert_eq!(Lang::find(" spanish "), Some(es.clone()));
+        assert_eq!(Lang::find("es"), Some(es.clone()));
+        assert_eq!(Lang::find("pt-BR").unwrap().as_str(), "pt-BR");
+        assert_eq!(Lang::find(""), None);
+        let named = Lang::named();
+        assert!(named.contains(&es) && named.iter().all(|l| !l.as_str().contains('-')));
+        assert!(named.windows(2).all(|w| w[0].label() <= w[1].label()));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use sherpa_onnx::{
 use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
 use crate::caption::{Caption, Final, Partial, Span, Text, Utterance};
 use crate::models::SpeechModels;
+use crate::translate::Lang;
 
 /// Audio kept from before the VAD fires, so a partial does not miss the first syllable.
 const PREROLL: Duration = Duration::from_millis(300);
@@ -32,6 +33,17 @@ const CONTEXT: Duration = Duration::from_secs(2);
 /// context ends: Parakeet often stamps a phrase's first word well inside the
 /// silence, and the context always ends with the end of a phrase.
 const CONTEXT_GAP: Duration = Duration::from_millis(400);
+
+/// The languages Parakeet TDT 0.6B v3 hears.
+const HEARD: [&str; 25] =
+    ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"];
+
+/// The languages speech recognition hears, by name.
+pub fn heard_languages() -> Vec<Lang> {
+    let mut langs: Vec<Lang> = HEARD.iter().map(|code| code.parse().expect("a language code")).collect();
+    langs.sort_by_key(Lang::label);
+    langs
+}
 
 /// Where ONNX Runtime runs speech recognition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]

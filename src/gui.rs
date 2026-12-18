@@ -2,6 +2,7 @@
 //! translations, with a settings panel to choose what to listen to and
 //! which languages to translate into, and which models to download.
 
+mod lang_pick;
 mod models_panel;
 
 use std::num::NonZeroU16;
@@ -13,9 +14,9 @@ use crossbeam_channel::{Receiver, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
-use crate::models::{ModelStore, OpusSize};
+use crate::models::{Model, ModelStore, OpusSize};
 use crate::session::{LiveSession, TranslateSettings, Update};
-use crate::transcribe::Tuning;
+use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
 use models_panel::{ModelsPanel, Setup, SetupOutcome};
@@ -458,12 +459,14 @@ impl App {
 
             ui.separator();
             ui.heading("Translate");
+            let (heard, into) = (self.heard_options(), self.into_options());
+            let mut more = None;
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
                 ui.label("Spoken language");
-                ui.add(egui::TextEdit::singleline(&mut self.form.from).desired_width(60.0));
+                more = more.take().or(lang_pick::one(ui, "from", &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…")));
                 ui.end_row();
                 ui.label("Into");
-                ui.add(egui::TextEdit::singleline(&mut self.form.to).hint_text("e.g. fr, es").desired_width(140.0));
+                more = more.take().or(lang_pick::many(ui, "to", &mut self.form.to, &into, Some("For more languages…")));
                 ui.end_row();
                 ui.label("Engine");
                 engine_choice(ui, "engine", &mut self.form.engine);
@@ -490,6 +493,9 @@ impl App {
                 });
                 ui.end_row();
             });
+            if let Some(search) = more {
+                self.models.reveal(&search);
+            }
         });
 
         ui.separator();
@@ -540,6 +546,45 @@ impl App {
                 }
             }
         });
+    }
+}
+
+impl App {
+    /// The spoken languages to choose from: those speech recognition hears,
+    /// once it is downloaded.
+    fn heard_options(&self) -> Vec<Lang> {
+        if self.models.has_speech() { transcribe::heard_languages() } else { Vec::new() }
+    }
+
+    /// The languages the chosen engine can translate the spoken language
+    /// into with what is downloaded: any, for TranslateGemma or Apple
+    /// Translation; for Opus-MT, those with a model from the spoken language.
+    fn into_options(&self) -> Vec<Lang> {
+        let from = Lang::find(&self.form.from);
+        let any = match self.form.engine {
+            #[cfg(target_os = "macos")]
+            Engine::Apple => true,
+            Engine::Gemma => self.models.installed().contains(&Model::Gemma),
+            Engine::OpusMt => false,
+        };
+        let mut langs: Vec<Lang> = if any {
+            Lang::named()
+        } else {
+            let mut langs: Vec<Lang> = self
+                .models
+                .installed()
+                .iter()
+                .filter_map(|m| match m {
+                    Model::OpusMt(pair) if Some(&pair.from) == from.as_ref() => Some(pair.to.clone()),
+                    _ => None,
+                })
+                .collect();
+            langs.sort_by_key(Lang::label);
+            langs.dedup();
+            langs
+        };
+        langs.retain(|l| Some(l) != from.as_ref());
+        langs
     }
 }
 

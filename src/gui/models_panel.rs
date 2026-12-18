@@ -27,6 +27,8 @@ pub struct ModelsPanel {
     /// Whether the published list is being fetched, or why it could not be.
     list_status: ListStatus,
     search: String,
+    /// Open the section and bring it into view at the next draw.
+    reveal: bool,
     events: Sender<Event>,
     received: Receiver<Event>,
 }
@@ -81,14 +83,6 @@ impl Setup {
     }
 }
 
-/// A language as shown in lists: "Spanish (es)".
-fn lang_label(lang: &Lang) -> String {
-    match lang.english_name() {
-        Some(name) => format!("{name} ({lang})"),
-        None => lang.to_string(),
-    }
-}
-
 /// Whether an installed model's row offers Delete.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deletable {
@@ -117,6 +111,7 @@ impl ModelsPanel {
             failures: BTreeMap::new(),
             list_status: ListStatus::Fetching,
             search: String::new(),
+            reveal: false,
             store,
             events,
             received,
@@ -128,6 +123,16 @@ impl ModelsPanel {
             ctx.request_repaint();
         });
         panel
+    }
+
+    pub fn installed(&self) -> &BTreeSet<Model> {
+        &self.installed
+    }
+
+    /// Opens the section at the models for `lang`, for "For more languages…".
+    pub fn reveal(&mut self, lang: &str) {
+        self.search = lang.trim().to_owned();
+        self.reveal = true;
     }
 
     pub fn has_speech(&self) -> bool {
@@ -197,7 +202,11 @@ impl ModelsPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui, from: &str, to: &str, captions_running: bool) {
         let mut actions = Vec::new();
         let deletable = if captions_running { Deletable::WhenStopped } else { Deletable::Yes };
-        let header = egui::CollapsingHeader::new(RichText::new("Models").heading()).default_open(!self.has_speech());
+        let mut header = egui::CollapsingHeader::new(RichText::new("Models").heading()).default_open(!self.has_speech());
+        if std::mem::take(&mut self.reveal) {
+            header = header.open(Some(true));
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         header.show(ui, |ui| {
             match &self.list_status {
                 ListStatus::Fetching => {
@@ -250,8 +259,8 @@ impl ModelsPanel {
                 shown.insert(model);
             }
 
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a language, e.g. de").desired_width(160.0));
-            if let Ok(query) = self.search.trim().parse::<Lang>() {
+            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a language: name or code").desired_width(180.0));
+            if let Some(query) = Lang::find(&self.search) {
                 let found: Vec<Model> = self
                     .catalog
                     .offers()
@@ -392,20 +401,20 @@ impl ModelsPanel {
             }
             return outcome;
         }
-        langs.sort_by_key(lang_label);
+        langs.sort_by_key(Lang::label);
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut setup.search).hint_text("Find a language").desired_width(200.0));
             if !setup.chosen.is_empty() {
-                let names: Vec<String> = setup.chosen.iter().map(lang_label).collect();
+                let names: Vec<String> = setup.chosen.iter().map(Lang::label).collect();
                 ui.label(RichText::new(names.join(", ")).weak());
             }
         });
         let query = setup.search.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for lang in langs.iter().filter(|l| query.is_empty() || lang_label(l).to_lowercase().contains(&query)) {
+                for lang in langs.iter().filter(|l| l.matches(&query)) {
                     let mut on = setup.chosen.contains(lang);
-                    if ui.checkbox(&mut on, lang_label(lang)).changed() {
+                    if ui.checkbox(&mut on, lang.label()).changed() {
                         if on {
                             setup.chosen.insert(lang.clone());
                         } else {
