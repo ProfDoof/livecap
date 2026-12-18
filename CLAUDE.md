@@ -20,11 +20,11 @@ Everything runs offline once models are downloaded.
   window, menu bar and tray icon (once `feature/gui`), saved settings
   (once `feature/settings`), installers (once `feature/packaging`), debug
   recordings (once `feature/debug-recordings`), and Speak for me on the
-  command line (once `feature/speak`):
+  command line and in the window (once `feature/speak` and
+  `feature/speak-gui`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/speak-gui` | Speak for me in the window |
   | `feature/voice-catalog` | Piper and macOS voices typed by their licences, Models page |
 
   Make a change on the lowest branch it belongs to, commit there, then run
@@ -206,7 +206,7 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   3 s after it was translated is spoken faster (up to 1.25x at 10 s); past
   10 s it is skipped. Lateness counts the audio still queued and the wait for
   the voice. Skipping never cuts off the phrase being heard.
-- In the window (feature/speak-gui): Settings has a "Captions" / "Speak for
+- In the window: Settings has a "Captions" / "Speak for
   me" choice. Speaking settings are kept apart from caption settings. The
   toolbar, the Mac menu bar and the Windows tray menu have Mute, which also
   drops what is queued; Stop finishes only the phrase being heard. A chosen
