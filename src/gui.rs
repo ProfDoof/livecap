@@ -335,7 +335,9 @@ impl Running {
     fn stop(&self) {
         match self {
             Self::Captions(s) => s.stop(),
-            Self::Speaking(s) => s.stop(),
+            // The session's thread outlives it here, so only the phrase being
+            // heard is finished; a new session never speaks over the old one.
+            Self::Speaking(s) => s.interrupt(),
         }
     }
 }
@@ -512,11 +514,10 @@ impl App {
             }
             Err(e) => self.messages.push(format!("Could not list output devices: {e:#}")),
         }
+        // A chosen device that is not connected is kept, and shown as such:
+        // it may only be unplugged. Only an output never chosen is filled in.
         let speak = &mut self.form.speak;
-        if speak.mic.as_ref().is_some_and(|d| !self.mics.contains(d)) {
-            speak.mic = None;
-        }
-        if speak.output.as_ref().is_none_or(|d| !self.outputs.contains(d)) {
+        if speak.output.is_none() {
             speak.output = self.outputs.iter().find(|n| speak::is_virtual_mic(n)).cloned();
         }
     }
@@ -589,8 +590,18 @@ impl App {
         }
         let speak = &self.form.speak;
         let (translate, output) = speak.validate()?;
+        if self.played().is_none() && !self.outputs.contains(&output) {
+            bail!("{output} is not connected: connect it, or choose another device to speak into");
+        }
         let languages = translate.languages.to().to_vec();
-        let source = self.played().unwrap_or_else(|| Source::new(SourceKind::Mic, speak.mic.clone()));
+        let mic = match &speak.mic {
+            Some(mic) if !self.mics.contains(mic) && self.played().is_none() => {
+                self.notes.0.send(format!("{mic} is not connected, so the system default microphone is used.")).ok();
+                None
+            }
+            mic => mic.clone(),
+        };
+        let source = self.played().unwrap_or_else(|| Source::new(SourceKind::Mic, mic));
         let session = SpeakSession::start(self.store.clone(), source, translate, Tuning::default(), speak.voice, crate::speak::VOICE_THREADS, &output, out)?;
         if !speak::is_virtual_mic(&session.output) {
             self.notes.0.send(format!("{} does not look like a virtual microphone, so a meeting app cannot hear it.", session.output)).ok();
@@ -655,7 +666,7 @@ impl App {
     fn stop(&mut self) {
         if let Some(active) = &mut self.active {
             match std::mem::replace(&mut active.status, Status::Stopping) {
-                // Dropping a speaking session lets it finish its last phrase.
+                // A speaking session finishes the phrase being heard on its own thread.
                 Status::Loading(session) | Status::Listening { session, .. } => session.stop(),
                 Status::Stopping => {}
             }
@@ -892,7 +903,11 @@ impl App {
             ui.label(format!("Playing {}", path.display()));
         }
         let heard = self.heard_options();
-        let into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
+        let mut into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
+        into.retain(Voice::speaks);
+        let connected = |name: &String, devices: &[String]| {
+            if devices.contains(name) { name.clone() } else { format!("{name} (not connected)") }
+        };
         let (mut more_from, mut more_into) = (None, None);
         let speak = &mut self.form.speak;
         let (mut refresh, mut preview) = (false, false);
@@ -900,7 +915,7 @@ impl App {
         egui::Grid::new("speak").num_columns(2).show(ui, |ui| {
             let label = ui.label("Microphone");
             ui.horizontal(|ui| {
-                let shown = speak.mic.clone().unwrap_or_else(|| "System default".into());
+                let shown = speak.mic.as_ref().map_or_else(|| "System default".into(), |m| connected(m, &self.mics));
                 let mic = egui::ComboBox::from_id_salt("mic").selected_text(shown).width(200.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut speak.mic, None, "System default");
                     for name in &self.mics {
@@ -935,7 +950,7 @@ impl App {
             });
             ui.end_row();
             let label = ui.label("Speak into");
-            let shown = speak.output.clone().unwrap_or_else(|| "Choose…".into());
+            let shown = speak.output.as_ref().map_or_else(|| "Choose…".into(), |o| connected(o, &self.outputs));
             let output = egui::ComboBox::from_id_salt("output").selected_text(shown).width(200.0).show_ui(ui, |ui| {
                 for name in &self.outputs {
                     let label = if speak::is_virtual_mic(name) { format!("{name}  (virtual mic)") } else { name.clone() };
@@ -964,6 +979,9 @@ impl App {
                     ui,
                     "No virtual microphone found. Install BlackHole (Mac) or VB-CABLE (Windows), then press ⟳.".into(),
                 );
+            }
+            Some(o) if !self.outputs.contains(o) => {
+                warn(ui, format!("{o} is not connected. Connect it and press ⟳, or choose another device."));
             }
             Some(o) if !speak::is_virtual_mic(o) => {
                 warn(ui, format!("{o} is not a virtual microphone, so a meeting app cannot hear it."));

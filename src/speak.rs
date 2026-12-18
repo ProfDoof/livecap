@@ -245,6 +245,7 @@ impl SpeakSession {
         let notes = out;
         let interrupted = Arc::new(AtomicBool::new(false));
         let stopping = interrupted.clone();
+        let hushed = muted.clone();
         let speaking = thread::Builder::new().name("speak".into()).spawn(move || {
             let opened = store.voice().and_then(|model| Voice::open(&model, &to, speaker, threads)).and_then(|voice| Ok((voice, Output::open(Some(&wanted))?)));
             let (voice, output) = match opened {
@@ -265,6 +266,10 @@ impl SpeakSession {
                 };
                 if stopping.load(Ordering::Relaxed) {
                     break;
+                }
+                // Muted after this phrase was sent: it is dropped, not voiced.
+                if hushed.load(Ordering::Relaxed) {
+                    continue;
                 }
                 // Counts both what is still to be heard and how long this
                 // phrase waited for the voice, which may be slower than the
@@ -307,19 +312,20 @@ impl SpeakSession {
         self.live.recent()
     }
 
-    /// For Ctrl-C: stops listening, finishes the phrase being heard and drops
-    /// the rest. (At the end of a file, [`Self::finish`] speaks everything.)
+    /// Stops listening, finishes the phrase being heard and drops the rest.
+    pub fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::Relaxed);
+        self.live.stop();
+    }
+
+    /// [`Self::interrupt`], for Ctrl-C. (At the end of a file,
+    /// [`Self::finish`] speaks everything.)
     pub fn interrupter(&self) -> impl Fn() + Send + 'static {
         let (interrupted, stop) = (self.interrupted.clone(), self.live.stopper());
         move || {
             interrupted.store(true, Ordering::Relaxed);
             stop();
         }
-    }
-
-    /// Stops listening; phrases already translated are still spoken.
-    pub fn stop(&self) {
-        self.live.stop();
     }
 
     /// Stops, and waits until the last phrase has been heard (at most

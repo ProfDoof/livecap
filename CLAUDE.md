@@ -160,8 +160,9 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
 - In the window (feature/speak-gui): Settings has a "Captions" / "Speak for
   me" choice. Speaking settings are kept apart from caption settings. The
   toolbar, the Mac menu bar and the Windows tray menu have Mute, which also
-  drops what is queued. Voice preview plays on the default output, for the
-  user's own ears.
+  drops what is queued; Stop finishes only the phrase being heard. A chosen
+  microphone or output that is unplugged is kept and shown as not connected.
+  Voice preview plays on the default output, for the user's own ears.
 - `LIVECAP_SETTINGS_FILE=<path>` makes the window keep its settings in another
   file, for trying a build beside the installed app: otherwise the two
   overwrite each other's settings.
