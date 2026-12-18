@@ -1,0 +1,995 @@
+//! The caption window: an always-on-top, see-through strip of captions and
+//! translations, with a settings panel to choose what to listen to and
+//! which languages to translate into, and which models to download.
+
+mod lang_pick;
+mod models_panel;
+
+use std::num::NonZeroU16;
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+
+use anyhow::{Result, anyhow};
+use crossbeam_channel::{Receiver, unbounded};
+use eframe::egui::{self, Color32, RichText};
+
+use crate::capture::{self, Pace, Source, SourceKind};
+use crate::models::{Model, ModelStore, OpusSize};
+use crate::session::{LiveSession, TranslateSettings, Update};
+use crate::transcribe::{self, Tuning};
+use crate::transcript::Transcript;
+use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
+use models_panel::{ModelsPanel, Setup, SetupOutcome};
+
+/// How many settled lines to keep on screen and in memory.
+const KEEP_LINES: NonZeroUsize = NonZeroUsize::new(200).unwrap();
+
+/// Runs the window until it is closed. Must be called on the main thread.
+/// `play` replaces live audio with a WAV file, for trying the app out.
+/// `settings` fills in the settings panel.
+pub fn run(store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("livecap")
+            .with_inner_size([760.0, 300.0])
+            .with_min_inner_size([360.0, 140.0])
+            .with_always_on_top()
+            .with_transparent(true),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(macos::accessory_app)),
+        ..Default::default()
+    };
+    eframe::run_native("livecap", options, Box::new(|cc| Ok(Box::new(App::new(cc, store, settings, play)))))
+        .map_err(|e| anyhow!("could not open the window: {e}"))
+}
+
+/// The settings as edited in the panel. Checked only when a session starts.
+struct Form {
+    /// A file to play instead of live audio, from the command line.
+    play: Option<PathBuf>,
+    source: SourceKind,
+    /// `None` means the system default.
+    device: Option<String>,
+    /// `None` until one is chosen.
+    from: Option<Lang>,
+    to: Vec<Lang>,
+    engine: Engine,
+    partials: Partials,
+    opus_size: OpusSize,
+}
+
+impl Form {
+    fn validate(&self) -> Result<(Source, TranslateSettings)> {
+        let from = self.from.clone().ok_or_else(|| anyhow!("Choose the spoken language first."))?;
+        let translate = TranslateSettings {
+            languages: Languages::new(from, self.to.clone())?,
+            engine: self.engine,
+            partials: self.partials,
+            opus: OpusSettings { size: self.opus_size, threads: NonZeroU16::new(2).expect("2 is not 0") },
+            gemma: GemmaSettings { threads: NonZeroU16::new(4).expect("4 is not 0") },
+        };
+        let source = match &self.play {
+            Some(path) => Source::File { path: path.clone(), pace: Pace::Live },
+            None => Source::new(self.source, self.device.clone()),
+        };
+        Ok((source, translate))
+    }
+}
+
+/// How the captions look. Can change while a session runs.
+struct Look {
+    font_size: f32,
+    /// Background opacity, 0 to 1.
+    opacity: f32,
+    show_original: bool,
+    always_on_top: bool,
+    /// Follow the user onto every Space, or stay on one.
+    #[cfg(target_os = "macos")]
+    all_spaces: bool,
+}
+
+/// A session that has been started and not yet reported that it stopped.
+struct Active {
+    updates: Receiver<Update>,
+    status: Status,
+}
+
+/// Where a session is. It holds the session until stop is asked for, so
+/// only a running session can be stopped.
+enum Status {
+    Loading(LiveSession),
+    Listening { session: LiveSession, device: String },
+    /// Stop was asked for; updates keep arriving until `Stopped`.
+    Stopping,
+}
+
+impl Status {
+    fn is_running(&self) -> bool {
+        !matches!(self, Self::Stopping)
+    }
+}
+
+struct App {
+    store: ModelStore,
+    form: Form,
+    look: Look,
+    /// Devices for the chosen source kind, the default first.
+    devices: Vec<String>,
+    active: Option<Active>,
+    transcript: Transcript,
+    /// Target languages of the latest session, in the order they were asked for.
+    languages: Vec<Lang>,
+    /// Notes and the last error, shown under the toolbar.
+    messages: Vec<String>,
+    show_settings: bool,
+    models: ModelsPanel,
+    /// The first launch's choice of language packs, shown in place of the
+    /// captions until speech recognition is installed or it is skipped.
+    setup: Option<Setup>,
+    /// The Spaces setting the window was last given; `None` before the first frame.
+    #[cfg(target_os = "macos")]
+    spaces_applied: Option<bool>,
+    /// What the menu bar menu last showed: (running, every Space).
+    #[cfg(target_os = "macos")]
+    menu_shown: Option<(bool, bool)>,
+    /// Whether the window was last shown or hidden; `None` before the first frame.
+    #[cfg(any(target_os = "macos", windows))]
+    window_shown: Option<bool>,
+    /// Quit was chosen from the menu bar or tray, so closing the window must not be stopped.
+    #[cfg(any(target_os = "macos", windows))]
+    quitting: bool,
+    /// The notification area icon. Without it, closing the window quits.
+    #[cfg(windows)]
+    tray: Option<windows::Tray>,
+    /// Whether the tray last showed captions as running; `None` before the first frame.
+    #[cfg(windows)]
+    tray_running: Option<bool>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, store: ModelStore, settings: TranslateSettings, play: Option<PathBuf>) -> Self {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        #[cfg(target_os = "macos")]
+        macos::install_menu_bar(&cc.egui_ctx);
+        #[cfg(windows)]
+        let tray = windows::Tray::new(&cc.egui_ctx);
+        let form = Form {
+            play,
+            source: SourceKind::System,
+            device: None,
+            from: Some(settings.languages.from().clone()),
+            to: settings.languages.to().to_vec(),
+            engine: settings.engine,
+            partials: settings.partials,
+            opus_size: settings.opus.size,
+        };
+        let autostart = form.play.is_some();
+        let models = ModelsPanel::new(store.clone(), &cc.egui_ctx);
+        let mut app = Self {
+            setup: (!models.has_speech()).then(Setup::new),
+            models,
+            store,
+            form,
+            look: Look {
+                font_size: 22.0,
+                opacity: 0.75,
+                show_original: true,
+                always_on_top: true,
+                #[cfg(target_os = "macos")]
+                all_spaces: false,
+            },
+            #[cfg(target_os = "macos")]
+            spaces_applied: None,
+            #[cfg(target_os = "macos")]
+            menu_shown: None,
+            #[cfg(any(target_os = "macos", windows))]
+            window_shown: None,
+            #[cfg(any(target_os = "macos", windows))]
+            quitting: false,
+            #[cfg(windows)]
+            tray_running: None,
+            devices: Vec::new(),
+            active: None,
+            transcript: Transcript::new(KEEP_LINES),
+            languages: Vec::new(),
+            messages: Vec::new(),
+            show_settings: true,
+            #[cfg(windows)]
+            tray: None,
+        };
+        #[cfg(windows)]
+        match tray {
+            Ok(tray) => app.tray = Some(tray),
+            Err(e) => app.messages.push(format!("Could not add the notification area icon: {e:#}")),
+        }
+        app.refresh_devices();
+        if autostart {
+            app.start(&cc.egui_ctx);
+        }
+        app
+    }
+
+    fn refresh_devices(&mut self) {
+        match capture::device_names(self.form.source) {
+            Ok(names) => self.devices = names,
+            Err(e) => self.messages.push(format!("Could not list devices: {e:#}")),
+        }
+        if self.form.device.as_ref().is_some_and(|d| !self.devices.contains(d)) {
+            self.form.device = None;
+        }
+    }
+
+    /// Starts captions. Whatever stops them from starting is shown in the
+    /// settings, which also brings the window up when started from the tray
+    /// or menu bar.
+    fn start(&mut self, ctx: &egui::Context) {
+        self.messages.clear();
+        // The first launch's screen hides the captions, so show it instead.
+        if self.setup.is_some() {
+            self.show_settings = true;
+            return;
+        }
+        if !self.models.has_speech() {
+            self.show_settings = true;
+            return self.messages.push("Download speech recognition under Models first.".into());
+        }
+        let (source, translate) = match self.form.validate() {
+            Ok(v) => v,
+            Err(e) => {
+                self.show_settings = true;
+                return self.messages.push(format!("{e:#}"));
+            }
+        };
+        let languages = translate.languages.to().to_vec();
+        let tuning = Tuning::default();
+        let (tx, updates) = unbounded();
+        let repaint = ctx.clone();
+        let started = LiveSession::start(self.store.clone(), source, translate, tuning, move |u| {
+            let _ = tx.send(u);
+            repaint.request_repaint();
+        });
+        match started {
+            Ok(session) => {
+                self.transcript.clear();
+                self.languages = languages;
+                self.active = Some(Active { updates, status: Status::Loading(session) });
+                self.show_settings = false;
+            }
+            Err(e) => {
+                self.show_settings = true;
+                self.messages.push(format!("{e:#}"));
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(active) = &mut self.active {
+            match std::mem::replace(&mut active.status, Status::Stopping) {
+                Status::Loading(session) | Status::Listening { session, .. } => session.stop(),
+                Status::Stopping => {}
+            }
+        }
+    }
+
+    /// Applies whatever the session has reported since the last frame.
+    fn drain_updates(&mut self) {
+        let Some(active) = &mut self.active else { return };
+        let mut ended = false;
+        for update in active.updates.try_iter() {
+            match update {
+                Update::Note(note) => self.messages.push(note),
+                Update::Listening { device } => {
+                    // Unless stop was asked for while loading.
+                    active.status = match std::mem::replace(&mut active.status, Status::Stopping) {
+                        Status::Loading(session) => Status::Listening { session, device },
+                        other => other,
+                    };
+                }
+                Update::Event(event) => self.transcript.apply(&event),
+                Update::Stopped { dropped_buffers } => {
+                    if dropped_buffers > 0 {
+                        self.messages.push(format!(
+                            "{dropped_buffers} audio buffers were dropped because recognition fell behind."
+                        ));
+                    }
+                    ended = true;
+                }
+                Update::Failed(e) => {
+                    self.messages.push(e);
+                    // Keeps the window open (see `menu_bar`) so the error is seen.
+                    self.show_settings = true;
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.active = None;
+        }
+    }
+
+    /// Acts on menu bar clicks, and keeps the menu and window in step with the settings.
+    #[cfg(target_os = "macos")]
+    fn menu_bar(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use macos::MenuAction;
+        for action in macos::take_menu_actions() {
+            match action {
+                MenuAction::ToggleCaptions => match &self.active {
+                    None => self.start(ctx),
+                    Some(Active { status, .. }) if status.is_running() => self.stop(),
+                    Some(_) => {} // already stopping
+                },
+                MenuAction::MoveHere => macos::move_here(frame),
+                MenuAction::ToggleAllSpaces => self.look.all_spaces = !self.look.all_spaces,
+                MenuAction::Settings => {
+                    self.show_settings = true;
+                    macos::move_here(frame);
+                }
+                MenuAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // The window's close button puts the app away rather than quitting it:
+        // it stops captions and closes settings, which hides the window below.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.stop();
+            self.show_settings = false;
+        }
+        let all = self.look.all_spaces;
+        if self.spaces_applied != Some(all) {
+            macos::set_all_spaces(frame, all);
+            self.spaces_applied = Some(all);
+        }
+        let shown = (self.active.as_ref().is_some_and(|a| a.status.is_running()), all);
+        if self.menu_shown != Some(shown) {
+            macos::update_menu_bar(shown.0, shown.1);
+            self.menu_shown = Some(shown);
+        }
+        // With the menu bar icon to bring it back, the window only needs to be
+        // seen while there are captions to show or settings to change.
+        let wanted = self.active.is_some() || self.show_settings;
+        if self.window_shown != Some(wanted) {
+            macos::set_shown(frame, wanted);
+            self.window_shown = Some(wanted);
+        }
+    }
+
+    /// Acts on tray icon clicks, and keeps the tray and window in step, as
+    /// `menu_bar` does on macOS.
+    #[cfg(windows)]
+    fn tray(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        use windows::TrayAction;
+        windows::remember_window(frame);
+        if self.tray.is_none() {
+            return;
+        }
+        for action in windows::take_tray_actions() {
+            match action {
+                TrayAction::ToggleCaptions => match &self.active {
+                    None => self.start(ctx),
+                    Some(Active { status, .. }) if status.is_running() => self.stop(),
+                    Some(_) => {} // already stopping
+                },
+                TrayAction::Settings => self.show_settings = true,
+                TrayAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+        // The window's close button puts the app away rather than quitting it:
+        // it stops captions and closes settings, which hides the window below.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.stop();
+            self.show_settings = false;
+        }
+        let running = self.active.as_ref().is_some_and(|a| a.status.is_running());
+        if self.tray_running != Some(running)
+            && let Some(tray) = &self.tray
+        {
+            tray.show_running(running);
+            self.tray_running = Some(running);
+        }
+        // With the tray icon to bring it back, the window only needs to be
+        // seen while there are captions to show or settings to change.
+        let wanted = self.active.is_some() || self.show_settings;
+        if self.window_shown != Some(wanted) {
+            windows::set_shown(wanted);
+            self.window_shown = Some(wanted);
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            match &self.active {
+                None => {
+                    if ui.button("▶ Start").clicked() {
+                        self.start(ui.ctx());
+                    }
+                }
+                Some(Active { status, .. }) if status.is_running() => {
+                    if ui.button("■ Stop").clicked() {
+                        self.stop();
+                    }
+                }
+                Some(_) => {
+                    ui.add_enabled(false, egui::Button::new("■ Stop"));
+                }
+            }
+            ui.toggle_value(&mut self.show_settings, "⚙ Settings");
+            if ui.button("Clear").clicked() {
+                self.transcript.clear();
+            }
+            let status = match self.active.as_ref().map(|a| &a.status) {
+                None => "Stopped".to_owned(),
+                Some(Status::Loading(_)) => "Loading models…".to_owned(),
+                Some(Status::Listening { device, .. }) => format!("Listening to {device}"),
+                Some(Status::Stopping) => "Finishing translations…".to_owned(),
+            };
+            ui.label(RichText::new(status).weak());
+        });
+        for message in &self.messages {
+            ui.label(RichText::new(message).color(Color32::from_rgb(255, 190, 90)));
+        }
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        let idle = self.active.is_none();
+        ui.add_enabled_ui(idle, |ui| {
+            let listen = ui.heading("Listen to");
+            if let Some(path) = &self.form.play {
+                ui.label(format!("Playing {}", path.display()));
+            }
+            let before = self.form.source;
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.form.source, SourceKind::System, "System audio");
+                ui.radio_value(&mut self.form.source, SourceKind::Mic, "Microphone");
+            });
+            if self.form.source != before {
+                self.form.device = None;
+                self.refresh_devices();
+            }
+            ui.horizontal(|ui| {
+                let shown = self.form.device.clone().unwrap_or_else(|| "System default".into());
+                let device = egui::ComboBox::from_id_salt("device").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.form.device, None, "System default");
+                    for name in &self.devices {
+                        ui.selectable_value(&mut self.form.device, Some(name.clone()), name);
+                    }
+                });
+                device.response.labelled_by(listen.id);
+                if refresh_button(ui).clicked() {
+                    self.refresh_devices();
+                }
+            });
+
+            ui.separator();
+            ui.heading("Translate");
+            let (heard, into) = (self.heard_options(), self.into_options());
+            let mut more = None;
+            egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
+                let label = ui.label("Spoken language");
+                more = more.take().or(lang_pick::one(ui, "from", &label, &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…")));
+                ui.end_row();
+                let label = ui.label("Into");
+                more = more.take().or(lang_pick::many(ui, "to", &label, &mut self.form.to, &into, Some("For more languages…")));
+                ui.end_row();
+                let label = ui.label("Engine");
+                engine_choice(ui, "engine", &mut self.form.engine).labelled_by(label.id);
+                ui.end_row();
+                let label = ui.label("While speaking");
+                let shown = match self.form.partials {
+                    Partials::Off => "Don't translate",
+                    Partials::Auto => "Automatic",
+                    Partials::With(e) => engine_name(e),
+                };
+                let partials = egui::ComboBox::from_id_salt("partials").selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.form.partials, Partials::Auto, "Automatic");
+                    for e in engines() {
+                        ui.selectable_value(&mut self.form.partials, Partials::With(e), engine_name(e));
+                    }
+                    ui.selectable_value(&mut self.form.partials, Partials::Off, "Don't translate")
+                        .on_hover_text("Translate only finished sentences");
+                });
+                partials.response.labelled_by(label.id);
+                ui.end_row();
+                ui.label("Opus-MT size");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.form.opus_size, OpusSize::Big, "Big");
+                    ui.radio_value(&mut self.form.opus_size, OpusSize::Base, "Base");
+                });
+                ui.end_row();
+            });
+            if let Some(search) = more {
+                self.models.reveal(&search);
+            }
+        });
+
+        ui.separator();
+        self.models.ui(ui, self.form.from.as_ref(), &self.form.to, self.active.is_some());
+
+        ui.separator();
+        ui.heading("Look");
+        ui.add(egui::Slider::new(&mut self.look.font_size, 12.0..=48.0).text("Text size"));
+        ui.add(egui::Slider::new(&mut self.look.opacity, 0.0..=1.0).text("Background"));
+        ui.checkbox(&mut self.look.show_original, "Show the original as well as translations");
+        if ui.checkbox(&mut self.look.always_on_top, "Keep on top of other windows").changed() {
+            let level =
+                if self.look.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+        }
+        #[cfg(target_os = "macos")]
+        ui.checkbox(&mut self.look.all_spaces, "Show on every Space")
+            .on_hover_text("Follow you to every desktop. Otherwise, use the menu bar icon to bring it to you.");
+    }
+
+    fn captions(&self, ui: &mut egui::Ui) {
+        let size = self.look.font_size;
+        let original = |text: &str| RichText::new(text).size(size).color(Color32::WHITE);
+        let translation = |text: String| RichText::new(text).size(size * 0.9).color(Color32::from_rgb(140, 210, 255));
+        let failed = |text: String| RichText::new(text).size(size * 0.6).color(Color32::from_rgb(255, 150, 120));
+        let live = |text: String| RichText::new(text).size(size * 0.9).color(Color32::from_gray(170)).italics();
+
+        egui::ScrollArea::vertical().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+            for line in self.transcript.lines() {
+                if self.look.show_original || line.translations.is_empty() {
+                    ui.label(original(line.caption.text.as_str()));
+                }
+                let in_order = self.languages.iter().filter_map(|l| line.translations.get_key_value(l));
+                for (lang, outcome) in in_order {
+                    match outcome {
+                        Ok(text) => ui.label(translation(format!("{lang}  {text}"))),
+                        Err(e) => ui.label(failed(format!("{lang}  translation failed: {e}"))),
+                    };
+                }
+                ui.add_space(size * 0.4);
+            }
+            if let Some(l) = self.transcript.live() {
+                if self.look.show_original || l.translations.is_empty() {
+                    ui.label(live(l.caption.text.to_string()));
+                }
+                for (lang, text) in self.languages.iter().filter_map(|lang| l.translations.get_key_value(lang)) {
+                    ui.label(live(format!("{lang}  {text}")));
+                }
+            }
+        });
+    }
+}
+
+impl App {
+    /// The spoken languages to choose from: those speech recognition hears,
+    /// once it is downloaded.
+    fn heard_options(&self) -> Vec<Lang> {
+        if self.models.has_speech() { transcribe::heard_languages() } else { Vec::new() }
+    }
+
+    /// The languages the chosen engine can translate the spoken language
+    /// into with what is downloaded: any, for TranslateGemma or Apple
+    /// Translation; for Opus-MT, those with a model from the spoken language.
+    fn into_options(&self) -> Vec<Lang> {
+        let from = self.form.from.as_ref();
+        let any = match self.form.engine {
+            #[cfg(target_os = "macos")]
+            Engine::Apple => true,
+            Engine::Gemma => self.models.installed().contains(&Model::Gemma),
+            Engine::OpusMt => false,
+        };
+        let mut langs: Vec<Lang> = if any {
+            Lang::named()
+        } else {
+            let mut langs: Vec<Lang> = self
+                .models
+                .installed()
+                .iter()
+                .filter_map(|m| match m {
+                    Model::OpusMt(pair) if Some(&pair.from) == from => Some(pair.to.clone()),
+                    _ => None,
+                })
+                .collect();
+            langs.sort_by_key(Lang::label);
+            langs.dedup();
+            langs
+        };
+        langs.retain(|l| Some(l) != from);
+        langs
+    }
+}
+
+fn engines() -> Vec<Engine> {
+    vec![
+        #[cfg(target_os = "macos")]
+        Engine::Apple,
+        Engine::OpusMt,
+        Engine::Gemma,
+    ]
+}
+
+fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        #[cfg(target_os = "macos")]
+        Engine::Apple => "Apple Translation",
+        Engine::OpusMt => "Opus-MT",
+        Engine::Gemma => "TranslateGemma",
+    }
+}
+
+/// The ⟳ button, named for screen readers, which would otherwise read the symbol.
+fn refresh_button(ui: &mut egui::Ui) -> egui::Response {
+    let button = ui.small_button("⟳").on_hover_text("Look for devices again");
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Look for devices again"));
+    button
+}
+
+/// A drop-down of the engines. Returns its response, to name it for screen readers.
+fn engine_choice(ui: &mut egui::Ui, id: &str, engine: &mut Engine) -> egui::Response {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(engine_name(*engine))
+        .show_ui(ui, |ui| {
+            for e in engines() {
+                ui.selectable_value(engine, e, engine_name(e));
+            }
+        })
+        .response
+}
+
+impl eframe::App for App {
+    /// See-through: the panels paint their own, adjustable background.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    /// Everything that is not drawing. eframe runs this even while the window
+    /// is on another Space or covered, when `ui` is skipped, so menu bar
+    /// clicks and captions are handled at once rather than when it is next seen.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.drain_updates();
+        self.models.poll();
+        #[cfg(target_os = "macos")]
+        self.menu_bar(ctx, frame);
+        #[cfg(windows)]
+        self.tray(ctx, frame);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = (ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let alpha = (self.look.opacity * 255.0).round() as u8;
+        let background = Color32::from_black_alpha(alpha);
+
+        if let Some(mut setup) = self.setup.take() {
+            let outcome = egui::CentralPanel::no_frame()
+                .frame(egui::Frame::new().fill(Color32::from_black_alpha(alpha.max(200))).inner_margin(12.0))
+                .show(ui, |ui| self.models.setup_ui(ui, &mut setup))
+                .inner;
+            match outcome {
+                SetupOutcome::Choosing => self.setup = Some(setup),
+                SetupOutcome::Skipped => {}
+                SetupOutcome::Done { languages, gemma } => {
+                    // Translate into what was chosen, unless "Into" was already set.
+                    if self.form.to.is_empty() {
+                        self.form.to = languages;
+                    }
+                    if gemma {
+                        self.form.engine = Engine::Gemma;
+                    } else if self.form.engine == Engine::Gemma {
+                        // Not downloaded, so Opus-MT, which the packs bring.
+                        self.form.engine = Engine::OpusMt;
+                    }
+                }
+            }
+            return;
+        }
+        egui::Panel::top("toolbar")
+            .frame(egui::Frame::new().fill(background).inner_margin(6.0))
+            .show(ui, |ui| self.toolbar(ui));
+        if self.show_settings {
+            egui::Panel::left("settings")
+                .frame(egui::Frame::new().fill(Color32::from_black_alpha(alpha.max(200))).inner_margin(8.0))
+                .resizable(false)
+                .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui)));
+        }
+        egui::CentralPanel::no_frame()
+            .frame(egui::Frame::new().fill(background).inner_margin(10.0))
+            .show(ui, |ui| self.captions(ui));
+    }
+
+    /// Lets a running session wind down before the process ends. GPU
+    /// translators must be freed before the process exits, or llama.cpp aborts.
+    fn on_exit(&mut self) {
+        self.models.cancel_all();
+        self.stop();
+        // Wait for the session to end, however long loading takes: it frees
+        // the translators before it says so, and a llama.cpp model still alive
+        // at exit aborts in Metal's cleanup. The channel also closes when the
+        // session's thread ends, so this cannot wait for ever on a finished one.
+        let Some(active) = self.active.take() else { return };
+        while let Ok(update) = active.updates.recv() {
+            if matches!(update, Update::Stopped { .. } | Update::Failed(_)) {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    //! The menu bar icon and Spaces, through swift/Window.swift. AppKit wants
+    //! all of this on the main thread, where eframe runs the app.
+
+    use std::sync::{Mutex, OnceLock};
+
+    use eframe::egui;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    unsafe extern "C" {
+        fn livecap_set_all_spaces(view: *mut std::ffi::c_void, all: bool);
+        fn livecap_move_here(view: *mut std::ffi::c_void);
+        fn livecap_set_shown(view: *mut std::ffi::c_void, shown: bool);
+        fn livecap_menu_bar_install(callback: extern "C" fn(i32));
+        fn livecap_menu_bar_update(running: bool, all_spaces: bool);
+    }
+
+    /// A menu bar menu choice. The numbers match `MenuAction` in Window.swift.
+    #[derive(Clone, Copy, Debug)]
+    pub enum MenuAction {
+        ToggleCaptions,
+        MoveHere,
+        ToggleAllSpaces,
+        Settings,
+        Quit,
+    }
+
+    impl MenuAction {
+        fn from_swift(n: i32) -> Option<Self> {
+            Some(match n {
+                1 => Self::ToggleCaptions,
+                2 => Self::MoveHere,
+                3 => Self::ToggleAllSpaces,
+                4 => Self::Settings,
+                5 => Self::Quit,
+                _ => return None,
+            })
+        }
+    }
+
+    static ACTIONS: Mutex<Vec<MenuAction>> = Mutex::new(Vec::new());
+    static REPAINT: OnceLock<egui::Context> = OnceLock::new();
+
+    extern "C" fn menu_clicked(n: i32) {
+        if let Some(action) = MenuAction::from_swift(n) {
+            ACTIONS.lock().unwrap().push(action);
+            if let Some(ctx) = REPAINT.get() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// No Dock icon or app menu, like most overlays: the menu bar icon stands
+    /// in for them. macOS only lets an accessory app follow the user onto
+    /// every Space and over full-screen apps.
+    pub fn accessory_app(builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>) {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+
+    pub fn install_menu_bar(ctx: &egui::Context) {
+        let _ = REPAINT.set(ctx.clone());
+        // SAFETY: called on the main thread; the callback lives for the whole program.
+        unsafe { livecap_menu_bar_install(menu_clicked) }
+    }
+
+    /// Menu choices made since the last call, oldest first.
+    pub fn take_menu_actions() -> Vec<MenuAction> {
+        std::mem::take(&mut *ACTIONS.lock().unwrap())
+    }
+
+    pub fn update_menu_bar(running: bool, all_spaces: bool) {
+        // SAFETY: called on the main thread.
+        unsafe { livecap_menu_bar_update(running, all_spaces) }
+    }
+
+    pub fn set_all_spaces(frame: &eframe::Frame, all: bool) {
+        with_view(frame, |view| unsafe { livecap_set_all_spaces(view, all) });
+    }
+
+    pub fn set_shown(frame: &eframe::Frame, shown: bool) {
+        with_view(frame, |view| unsafe { livecap_set_shown(view, shown) });
+    }
+
+    pub fn move_here(frame: &eframe::Frame) {
+        with_view(frame, |view| unsafe { livecap_move_here(view) });
+    }
+
+    /// Runs `f` with the window's NSView. SAFETY for callers: the pointer
+    /// names a live NSView of our window, and this is the main thread.
+    fn with_view(frame: &eframe::Frame, f: impl FnOnce(*mut std::ffi::c_void)) {
+        if let Ok(handle) = frame.window_handle()
+            && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
+        {
+            f(appkit.ns_view.as_ptr());
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    //! The notification area (tray) icon, standing in for the macOS menu bar
+    //! icon, and showing and hiding the window. Windows sends the tray's clicks
+    //! to the main thread, through the message loop eframe runs.
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    use anyhow::{Context as _, Result};
+    use eframe::egui;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow};
+
+    /// A tray choice, acted on at the next frame.
+    #[derive(Clone, Copy, Debug)]
+    pub enum TrayAction {
+        ToggleCaptions,
+        Settings,
+        Quit,
+    }
+
+    static ACTIONS: Mutex<Vec<TrayAction>> = Mutex::new(Vec::new());
+    /// The window's HWND, or 0 before the first frame.
+    static WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+    pub struct Tray {
+        icon: TrayIcon,
+        toggle: MenuItem,
+    }
+
+    impl Tray {
+        /// Adds the icon and its menu. Call on the main thread.
+        pub fn new(ctx: &egui::Context) -> Result<Self> {
+            let toggle = MenuItem::new("Start captions", true, None);
+            let settings = MenuItem::new("Settings…", true, None);
+            let quit = MenuItem::new("Quit livecap", true, None);
+            let menu = Menu::new();
+            menu.append_items(&[&toggle, &settings, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 3] = [
+                (toggle.id().clone(), TrayAction::ToggleCaptions),
+                (settings.id().clone(), TrayAction::Settings),
+                (quit.id().clone(), TrayAction::Quit),
+            ];
+            let repaint = ctx.clone();
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
+                if let Some((_, action)) = ids.iter().find(|(id, _)| *id == event.id) {
+                    act(*action, &repaint);
+                }
+            })));
+            let repaint = ctx.clone();
+            // A left click shows the window with its settings, as the menu's
+            // Settings does; the right click opens the menu.
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    act(TrayAction::Settings, &repaint);
+                }
+            }));
+            let icon = TrayIconBuilder::new()
+                .with_icon(icon(false)?)
+                .with_tooltip("livecap")
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
+                .build()
+                .context("could not add the icon")?;
+            Ok(Self { icon, toggle })
+        }
+
+        pub fn show_running(&self, running: bool) {
+            self.toggle.set_text(if running { "Stop captions" } else { "Start captions" });
+            let _ = self.icon.set_tooltip(Some(if running { "livecap: captions on" } else { "livecap" }));
+            if let Ok(icon) = icon(running) {
+                let _ = self.icon.set_icon(Some(icon));
+            }
+        }
+    }
+
+    /// Queues `action` for the next frame. A hidden window gets no frames, so
+    /// anything that needs the window shows it here, at once.
+    fn act(action: TrayAction, repaint: &egui::Context) {
+        ACTIONS.lock().unwrap().push(action);
+        match action {
+            TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
+            TrayAction::Quit => {}
+        }
+        repaint.request_repaint();
+    }
+
+    /// Tray choices made since the last call, oldest first.
+    pub fn take_tray_actions() -> Vec<TrayAction> {
+        std::mem::take(&mut *ACTIONS.lock().unwrap())
+    }
+
+    /// Notes the window's HWND, for showing it from the tray.
+    pub fn remember_window(frame: &eframe::Frame) {
+        if let Ok(handle) = frame.window_handle()
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            WINDOW.store(win32.hwnd.get(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn set_shown(shown: bool) {
+        let hwnd = WINDOW.load(Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        let hwnd = hwnd as *mut std::ffi::c_void;
+        // SAFETY: `hwnd` is our window, which lives until the process ends,
+        // and this is the main thread, which owns it.
+        unsafe {
+            ShowWindow(hwnd, if shown { SW_SHOW } else { SW_HIDE });
+            if shown {
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+
+    /// The icon: a speech bubble with two lines of caption, grey while idle
+    /// and blue while captions run, so it reads on light and dark taskbars.
+    fn icon(running: bool) -> Result<Icon> {
+        Icon::from_rgba(icon_pixels(running), ICON_SIZE, ICON_SIZE).context("could not make the icon")
+    }
+
+    const ICON_SIZE: u32 = 32;
+
+    /// RGBA pixels of the icon, `ICON_SIZE` square.
+    fn icon_pixels(running: bool) -> Vec<u8> {
+        let fill: [u8; 4] = if running { [0x25, 0x63, 0xeb, 0xff] } else { [0x6b, 0x72, 0x80, 0xff] };
+        let line: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
+        let size = ICON_SIZE as i32;
+        let mut pixels = vec![0u8; (size * size * 4) as usize];
+        for y in 0..size {
+            for x in 0..size {
+                let in_bubble = rounded_rect(x, y, (1, 3, 30, 23), 5);
+                // The tail, under the bubble's left side.
+                let in_tail = (23..30).contains(&y) && x >= 7 && x <= 7 + (29 - y);
+                let in_line = ((10..13).contains(&y) && (7..25).contains(&x)) || ((15..18).contains(&y) && (7..19).contains(&x));
+                let colour = match (in_bubble || in_tail, in_line) {
+                    (true, true) => line,
+                    (true, false) => fill,
+                    (false, _) => continue,
+                };
+                let at = ((y * size + x) * 4) as usize;
+                pixels[at..at + 4].copy_from_slice(&colour);
+            }
+        }
+        pixels
+    }
+
+    /// Whether (x, y) is inside the rectangle (left, top, right, bottom),
+    /// inclusive, with corners rounded by `radius`.
+    fn rounded_rect(x: i32, y: i32, (left, top, right, bottom): (i32, i32, i32, i32), radius: i32) -> bool {
+        if x < left || x > right || y < top || y > bottom {
+            return false;
+        }
+        let cx = x.clamp(left + radius, right - radius);
+        let cy = y.clamp(top + radius, bottom - radius);
+        (x - cx).pow(2) + (y - cy).pow(2) <= radius.pow(2)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn icon_has_bubble_lines_and_clear_corners() {
+            let pixels = icon_pixels(false);
+            assert_eq!(pixels.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
+            let at = |x: u32, y: u32| &pixels[((y * ICON_SIZE + x) * 4) as usize..][..4];
+            assert_eq!(at(0, 0)[3], 0, "corner is see-through");
+            assert_eq!(at(3, 6), [0x6b, 0x72, 0x80, 0xff], "bubble is filled");
+            assert_eq!(at(10, 11), [0xff; 4], "caption line is white");
+            assert_ne!(icon_pixels(true), pixels, "running looks different");
+        }
+    }
+}

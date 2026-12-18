@@ -33,6 +33,7 @@ const OPUS_FILES: [&str; 5] = ["model.bin", "config.json", "shared_vocabulary.js
 const CATALOG_FILE: &str = "catalog.json";
 
 /// A folder holding model files.
+#[derive(Clone)]
 pub struct ModelStore {
     root: PathBuf,
 }

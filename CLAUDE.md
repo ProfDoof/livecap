@@ -15,18 +15,19 @@ Everything runs offline once models are downloaded.
   Python-only, and only the maintainer runs it.
 - **No Docker.** The app needs native audio APIs.
 - **Stacked PRs** with the `gh stack` extension (`gh extension install
-  github/gh-stack`). Bottom to top:
+  github/gh-stack`). Bottom to top, on `main`, which already holds the
+  pipeline, translators and models (once `feature/livecap`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/livecap` | pipeline, translators, models |
   | `feature/gui` | caption window, menu bar, Models panel |
   | `feature/settings` | settings remembered between launches |
   | `feature/packaging` | installers |
 
   Make a change on the lowest branch it belongs to, commit there, then run
-  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Translator
-  fixes belong on `feature/livecap`.
+  `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
+  code already on `main` (such as the translators) go on the lowest open
+  branch.
 - **GitHub Actions:** workflows run only on `v*` tags or by hand
   (`workflow_dispatch`), to save Actions minutes. Never add `push` or
   `pull_request` triggers. Builds and installers are made locally.
@@ -164,16 +165,30 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
     (orderOut, then orderFrontRegardless).
   - Work other than drawing belongs in eframe's `logic()`, because `ui()` is
     skipped while the window is on another Space.
-- **Product decisions (macOS):**
-  - It shows on one Space by default, with a setting for every Space.
+- **Checking the window on Windows:** `tools\capture-window.ps1 -ProcessId
+  <pid> -Out x.png` saves the window as an image, and `CloseMainWindow()`
+  closes it like its close button. `tools\ui-automation.ps1` lists the
+  window's controls and presses, ticks, opens or types into them through UI
+  Automation, as a screen reader would. None of these takes over the screen,
+  which the person at the computer may be using.
+- **Windows tray icon:** the notification area icon (`tray-icon` crate)
+  stands in for the menu bar icon. A hidden window gets no frames, so a tray
+  click that needs the window shows it at once, with `ShowWindow`, and the
+  app acts on the click at the next frame.
+- **Checking the tray without the mouse:** clicks reach tray-icon's hidden
+  window (class `tray_icon_app`) as message 6002 with the mouse message in
+  `lParam`. A right click opens the menu; `MN_GETHMENU` on the menu window
+  gives its items, and `WM_COMMAND` with an item's ID to the tray window
+  chooses it. UI Automation does not see the menu's items.
+- **Product decisions:**
+  - (macOS) It shows on one Space by default, with a setting for every Space.
   - The window is hidden unless captions are running or settings are open.
   - The close button stops captions and hides the window; Quit is in the menu
-    bar.
+    bar (macOS) or the tray icon's menu (Windows). A left click on the tray
+    icon opens the settings.
 
 ## Open work
 
 - Live microphone capture has not been tested on Windows (system audio has,
   through WASAPI loopback).
-- A Windows tray icon. Until then the window stays visible, and closing it
-  quits.
 - A code review of the stack before merging.

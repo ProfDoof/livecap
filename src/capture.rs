@@ -4,8 +4,11 @@
 //! input records what it plays (Core Audio process taps on macOS 14.6+, WASAPI
 //! loopback on Windows).
 
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -18,19 +21,62 @@ use crate::audio::{Channels, DeviceFormat, SampleRate};
 /// letting latency pile up unseen.
 const QUEUE_CAPACITY: usize = 256;
 
+/// Where audio comes from, without naming a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum SourceKind {
+    /// What the computer is playing.
+    System,
+    /// A microphone.
+    Mic,
+}
+
 #[derive(Clone, Debug)]
 pub enum Source {
     /// What an output device is playing. `None` means the default output.
     System { device: Option<String> },
     /// A microphone. `None` means the default input.
     Microphone { device: Option<String> },
+    /// A WAV file, for trying the app out or measuring it without anyone talking.
+    File { path: PathBuf, pace: Pace },
+}
+
+/// How fast a file is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    /// At normal speed, as a live source would deliver it, so delays are realistic.
+    Live,
+    /// As fast as recognition keeps up.
+    Fast,
+}
+
+impl Source {
+    pub fn new(kind: SourceKind, device: Option<String>) -> Self {
+        match kind {
+            SourceKind::System => Self::System { device },
+            SourceKind::Mic => Self::Microphone { device },
+        }
+    }
 }
 
 /// A running capture. Dropping it stops the device and closes its [`DeviceStream`].
 pub struct Capture {
-    _stream: cpal::Stream,
+    _feed: Feed,
     dropped: Arc<AtomicU64>,
     pub device_name: String,
+}
+
+/// What keeps audio coming; dropping it stops the audio.
+enum Feed {
+    Device { _stream: cpal::Stream },
+    File { _stop: StopOnDrop },
+}
+
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Capture {
@@ -48,16 +94,19 @@ pub struct DeviceStream {
 
 pub fn start(source: &Source) -> Result<(Capture, DeviceStream)> {
     let host = cpal::default_host();
-    let (device, supported) = match source {
+    let (device, supported, failure) = match source {
+        Source::File { path, pace } => return play_file(path, *pace),
         Source::System { device } => {
             let device = pick(host.output_devices()?, host.default_output_device(), device.as_deref(), "output")?;
             let config = device.default_output_config().context("output device has no default format")?;
-            (device, config)
+            let failure = "could not capture system audio. On macOS, allow this terminal under \
+                 System Settings > Privacy & Security > Screen & System Audio Recording";
+            (device, config, failure)
         }
         Source::Microphone { device } => {
             let device = pick(host.input_devices()?, host.default_input_device(), device.as_deref(), "input")?;
             let config = device.default_input_config().context("microphone has no default format")?;
-            (device, config)
+            (device, config, "could not open the microphone")
         }
     };
 
@@ -77,14 +126,40 @@ pub fn start(source: &Source) -> Result<(Capture, DeviceStream)> {
         SampleFormat::U16 => build::<u16>(&device, config, tx, dropped.clone()),
         other => bail!("unsupported sample format {other}"),
     }
-    .with_context(|| match source {
-        Source::System { .. } => "could not capture system audio. On macOS, allow this terminal under \
-             System Settings > Privacy & Security > Screen & System Audio Recording",
-        Source::Microphone { .. } => "could not open the microphone",
-    })?;
+    .context(failure)?;
     stream.play().context("could not start the audio stream")?;
 
-    let capture = Capture { _stream: stream, dropped, device_name: device.to_string() };
+    let capture = Capture { _feed: Feed::Device { _stream: stream }, dropped, device_name: device.to_string() };
+    Ok((capture, DeviceStream { format, buffers: rx }))
+}
+
+/// Plays a WAV file into a stream 10 ms at a time, as a device would. Unlike
+/// a device, it waits for the pipeline rather than dropping audio.
+fn play_file(path: &std::path::Path, pace: Pace) -> Result<(Capture, DeviceStream)> {
+    let wave = sherpa_onnx::Wave::read(&path.to_string_lossy())
+        .with_context(|| format!("could not read {} as a WAV file", path.display()))?;
+    let format = DeviceFormat {
+        rate: SampleRate::new(u32::try_from(wave.sample_rate())?).context("WAV has a 0 Hz sample rate")?,
+        // sherpa-onnx's reader returns the first channel only.
+        channels: Channels::new(1).expect("1 is not 0"),
+    };
+    let samples = wave.samples().to_vec();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = bounded(QUEUE_CAPACITY);
+    let stopped = stop.clone();
+    thread::Builder::new().name("play-file".into()).spawn(move || {
+        let chunk = (format.rate.hz() / 100) as usize;
+        for buffer in samples.chunks(chunk) {
+            if stopped.load(Ordering::Relaxed) || tx.send(buffer.to_vec()).is_err() {
+                break;
+            }
+            if pace == Pace::Live {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    })?;
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+    let capture = Capture { _feed: Feed::File { _stop: StopOnDrop(stop) }, dropped: Arc::default(), device_name: name };
     Ok((capture, DeviceStream { format, buffers: rx }))
 }
 
@@ -147,6 +222,19 @@ fn pick(
             }
         }
     }
+}
+
+/// Names of the devices a source of this kind can use, the default first.
+pub fn device_names(kind: SourceKind) -> Result<Vec<String>> {
+    let host = cpal::default_host();
+    let (default, devices) = match kind {
+        SourceKind::System => (host.default_output_device(), host.output_devices()?),
+        SourceKind::Mic => (host.default_input_device(), host.input_devices()?),
+    };
+    let default = default.map(|d| d.to_string());
+    let mut names: Vec<String> = devices.map(|d| d.to_string()).filter(|n| Some(n) != default.as_ref()).collect();
+    names.splice(0..0, default);
+    Ok(names)
 }
 
 pub fn list_devices() -> Result<()> {
