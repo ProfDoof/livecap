@@ -431,7 +431,7 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui) {
         let idle = self.active.is_none();
         ui.add_enabled_ui(idle, |ui| {
-            ui.heading("Listen to");
+            let listen = ui.heading("Listen to");
             if let Some(path) = &self.form.play {
                 ui.label(format!("Playing {}", path.display()));
             }
@@ -446,13 +446,14 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let shown = self.form.device.clone().unwrap_or_else(|| "System default".into());
-                egui::ComboBox::from_id_salt("device").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                let device = egui::ComboBox::from_id_salt("device").selected_text(shown).width(220.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.form.device, None, "System default");
                     for name in &self.devices {
                         ui.selectable_value(&mut self.form.device, Some(name.clone()), name);
                     }
                 });
-                if ui.small_button("⟳").on_hover_text("Look for devices again").clicked() {
+                device.response.labelled_by(listen.id);
+                if refresh_button(ui).clicked() {
                     self.refresh_devices();
                 }
             });
@@ -462,22 +463,22 @@ impl App {
             let (heard, into) = (self.heard_options(), self.into_options());
             let mut more = None;
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
-                ui.label("Spoken language");
-                more = more.take().or(lang_pick::one(ui, "from", &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…")));
+                let label = ui.label("Spoken language");
+                more = more.take().or(lang_pick::one(ui, "from", &label, &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…")));
                 ui.end_row();
-                ui.label("Into");
-                more = more.take().or(lang_pick::many(ui, "to", &mut self.form.to, &into, Some("For more languages…")));
+                let label = ui.label("Into");
+                more = more.take().or(lang_pick::many(ui, "to", &label, &mut self.form.to, &into, Some("For more languages…")));
                 ui.end_row();
-                ui.label("Engine");
-                engine_choice(ui, "engine", &mut self.form.engine);
+                let label = ui.label("Engine");
+                engine_choice(ui, "engine", &mut self.form.engine).labelled_by(label.id);
                 ui.end_row();
-                ui.label("While speaking");
+                let label = ui.label("While speaking");
                 let shown = match self.form.partials {
                     Partials::Off => "Don't translate",
                     Partials::Auto => "Automatic",
                     Partials::With(e) => engine_name(e),
                 };
-                egui::ComboBox::from_id_salt("partials").selected_text(shown).show_ui(ui, |ui| {
+                let partials = egui::ComboBox::from_id_salt("partials").selected_text(shown).show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.form.partials, Partials::Auto, "Automatic");
                     for e in engines() {
                         ui.selectable_value(&mut self.form.partials, Partials::With(e), engine_name(e));
@@ -485,6 +486,7 @@ impl App {
                     ui.selectable_value(&mut self.form.partials, Partials::Off, "Don't translate")
                         .on_hover_text("Translate only finished sentences");
                 });
+                partials.response.labelled_by(label.id);
                 ui.end_row();
                 ui.label("Opus-MT size");
                 ui.horizontal(|ui| {
@@ -606,12 +608,23 @@ fn engine_name(engine: Engine) -> &'static str {
     }
 }
 
-fn engine_choice(ui: &mut egui::Ui, id: &str, engine: &mut Engine) {
-    egui::ComboBox::from_id_salt(id).selected_text(engine_name(*engine)).show_ui(ui, |ui| {
-        for e in engines() {
-            ui.selectable_value(engine, e, engine_name(e));
-        }
-    });
+/// The ⟳ button, named for screen readers, which would otherwise read the symbol.
+fn refresh_button(ui: &mut egui::Ui) -> egui::Response {
+    let button = ui.small_button("⟳").on_hover_text("Look for devices again");
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Look for devices again"));
+    button
+}
+
+/// A drop-down of the engines. Returns its response, to name it for screen readers.
+fn engine_choice(ui: &mut egui::Ui, id: &str, engine: &mut Engine) -> egui::Response {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(engine_name(*engine))
+        .show_ui(ui, |ui| {
+            for e in engines() {
+                ui.selectable_value(engine, e, engine_name(e));
+            }
+        })
+        .response
 }
 
 impl eframe::App for App {
