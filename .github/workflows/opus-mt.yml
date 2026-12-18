@@ -43,7 +43,11 @@ jobs:
           git fetch --quiet --depth 1 origin "$GITHUB_REF"
           git checkout --quiet FETCH_HEAD
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          # The script names its own dependencies (PEP 723), so the cache
+          # follows it rather than a requirements file.
+          cache-dependency-glob: tools/publish_opus_mt.py
 
       - name: List new and changed models
         run: uv run tools/publish_opus_mt.py check "$HF_REPO"
