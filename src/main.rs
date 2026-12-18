@@ -376,6 +376,7 @@ fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<
                     Caption::Final(f) => worker.send_final(f.clone()),
                     Caption::Partial(p) if translate_partials => worker.send_partial(p.clone()),
                     Caption::Partial(_) => {}
+                    Caption::Ended(u) => worker.send_ended(*u),
                 }
             }
             let _ = events_tx.send(Event::Caption(caption));
@@ -506,6 +507,12 @@ impl Display {
                 // The partial was a guess at this same speech; it is now settled.
                 self.partial = None;
                 self.partial_translations.clear();
+            }
+            Event::Caption(Caption::Ended(u)) => {
+                if self.partial.as_ref().is_some_and(|p| p.utterance == *u) {
+                    self.partial = None;
+                    self.partial_translations.clear();
+                }
             }
             Event::Translated(Translation::Final(t)) => {
                 match &t.outcome {

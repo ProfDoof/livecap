@@ -317,7 +317,8 @@ fn serve(jobs: &Shared, takes: Takes, target: &Lang, translator: &mut dyn Transl
             Job::Final(source) => {
                 let outcome = match translator.translate(&source.text) {
                     Ok(Some(text)) => Ok(text),
-                    Ok(None) => continue,
+                    // Shown, so a final is never left without a word.
+                    Ok(None) => Err("the engine returned no text".to_owned()),
                     Err(e) => Err(format!("{e:#}")),
                 };
                 Translation::Final(Translated { source, target: target.clone(), outcome, took: began.elapsed() })
@@ -371,6 +372,13 @@ impl Worker {
         inbox.finals.push_back(caption);
         inbox.partial = None;
         self.shared.wake.notify_all();
+    }
+
+    /// Notes that speech ended without a final: its partials are stale.
+    pub fn send_ended(&self, utterance: Utterance) {
+        let mut inbox = self.shared.inbox.lock().unwrap();
+        inbox.settled = inbox.settled.max(Some(utterance));
+        inbox.partial = None;
     }
 
     /// Offers a partial. It replaces any partial still waiting.
@@ -486,6 +494,33 @@ mod tests {
             })
             .collect();
         assert_eq!(got, ["final ONE", "final TWO"]);
+    }
+
+    /// Returns nothing, as an engine may for a word it cannot translate.
+    struct Empty;
+    impl Translator for Empty {
+        fn translate(&mut self, _: &Text) -> Result<Option<Text>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn ended_speech_drops_its_partials_and_empty_finals_are_reported() {
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn("fr".parse().unwrap(), Lanes::One(Box::new(Slow)), move |t| tx.send(t).is_ok()).unwrap();
+        worker.send_partial(partial("p1", 0));
+        thread::sleep(Duration::from_millis(5)); // let the worker start on p1
+        worker.send_partial(partial("p2", 0));
+        worker.send_ended(utterance(0)); // drops p2, and p1 once it is done
+        worker.finish();
+        assert_eq!(rx.iter().count(), 0);
+
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker::spawn("fr".parse().unwrap(), Lanes::One(Box::new(Empty)), move |t| tx.send(t).is_ok()).unwrap();
+        worker.send_final(final_("hm", 0));
+        worker.finish();
+        let got: Vec<_> = rx.iter().collect();
+        assert!(matches!(&got[..], [Translation::Final(f)] if f.outcome.is_err()));
     }
 
     /// Tags text with a label after a delay.

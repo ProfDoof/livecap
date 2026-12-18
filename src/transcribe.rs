@@ -193,6 +193,7 @@ impl Transcriber {
             self.keep_last(PREROLL);
             // Speech too short for a final still had partials: it is over.
             if self.last_partial.take().is_some() {
+                emit(Caption::Ended(self.utterance));
                 self.utterance = self.utterance.next();
             }
             return;
@@ -216,9 +217,13 @@ impl Transcriber {
             let text = self.decode(segment.samples());
             self.remember(segment.samples());
             let waited = self.fed.as_duration().saturating_sub(end.as_duration());
-            if let (Some(text), Some(span)) = (text, Span::new(start, end)) {
-                let utterance = self.utterance;
-                emit(Caption::Final(Final { utterance, text, span, latency: waited + began.elapsed() }));
+            let utterance = self.utterance;
+            match (text, Span::new(start, end)) {
+                (Some(text), Some(span)) => {
+                    emit(Caption::Final(Final { utterance, text, span, latency: waited + began.elapsed() }))
+                }
+                _ if self.last_partial.is_some() => emit(Caption::Ended(utterance)),
+                _ => {}
             }
             self.vad.pop();
             self.drop_before(end);

@@ -87,6 +87,9 @@ pub struct Final {
 pub enum Caption {
     Partial(Partial),
     Final(Final),
+    /// Speech that had partials ended without a final: too short for one, or
+    /// its final heard no words. Its partials should no longer be shown.
+    Ended(Utterance),
 }
 
 #[cfg(test)]
