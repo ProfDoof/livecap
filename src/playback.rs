@@ -15,7 +15,65 @@ use crate::capture::pick;
 use crate::speak::Speech;
 
 /// Speech waiting to be heard, at the device's rate. Shared with the audio thread.
-type Queue = Arc<Mutex<VecDeque<f32>>>;
+type Queue = Arc<Mutex<Queued>>;
+
+#[derive(Default)]
+struct Queued {
+    samples: VecDeque<f32>,
+    /// Samples left in each queued phrase, the one being heard first, so a
+    /// skip can keep that one whole.
+    phrases: VecDeque<usize>,
+}
+
+impl Queued {
+    fn pop(&mut self) -> Option<f32> {
+        let sample = self.samples.pop_front()?;
+        if let Some(left) = self.phrases.front_mut() {
+            *left -= 1;
+            if *left == 0 {
+                self.phrases.pop_front();
+            }
+        }
+        Some(sample)
+    }
+
+    fn push(&mut self, samples: Vec<f32>) {
+        if !samples.is_empty() {
+            self.phrases.push_back(samples.len());
+            self.samples.extend(samples);
+        }
+    }
+
+    fn skip_waiting(&mut self) -> usize {
+        let current = self.phrases.front().copied().unwrap_or(0);
+        self.samples.truncate(current);
+        let dropped = self.phrases.len().saturating_sub(1);
+        self.phrases.truncate(1);
+        dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipping_keeps_the_rest_of_the_phrase_being_heard() {
+        let mut queued = Queued::default();
+        queued.push(vec![1.0; 4]);
+        queued.push(vec![2.0; 3]);
+        queued.push(Vec::new());
+        queued.push(vec![3.0; 2]);
+        assert_eq!(queued.pop(), Some(1.0));
+        assert_eq!(queued.skip_waiting(), 2);
+        assert_eq!(Vec::from_iter(std::iter::from_fn(|| queued.pop())), [1.0; 3]);
+        assert_eq!(queued.skip_waiting(), 0);
+        // Nothing playing: the next phrase is whole.
+        queued.push(vec![4.0; 2]);
+        assert_eq!(queued.samples.len(), 2);
+        assert_eq!(queued.phrases, [2]);
+    }
+}
 
 /// An output device being played into. Silence when there is nothing to say.
 pub struct Output {
@@ -60,19 +118,23 @@ impl Output {
                 .context("could not resample speech for the output device")?
                 .resample(speech.samples(), true)
         };
-        self.queue.lock().unwrap().extend(samples);
+        self.queue.lock().unwrap().push(samples);
         Ok(())
     }
 
     /// How long until everything queued has been heard.
     pub fn backlog(&self) -> Duration {
-        let samples = self.queue.lock().unwrap().len();
-        Duration::from_secs_f64(samples as f64 / f64::from(self.format.rate.hz()))
+        self.duration(self.queue.lock().unwrap().samples.len())
     }
 
-    /// Drops everything not yet heard.
-    pub fn clear(&self) {
-        self.queue.lock().unwrap().clear();
+    /// Drops the phrases not yet begun, keeping the rest of the one being
+    /// heard, so nobody hears half a word. Returns how many were dropped.
+    pub fn skip_waiting(&self) -> usize {
+        self.queue.lock().unwrap().skip_waiting()
+    }
+
+    fn duration(&self, samples: usize) -> Duration {
+        Duration::from_secs_f64(samples as f64 / f64::from(self.format.rate.hz()))
     }
 }
 
@@ -88,7 +150,7 @@ where
         move |out: &mut [T], _| {
             let mut queue = queue.lock().unwrap();
             for frame in out.chunks_mut(channels) {
-                let s = queue.pop_front().unwrap_or(0.0);
+                let s = queue.pop().unwrap_or(0.0);
                 frame.fill(T::from_sample(s));
             }
         },

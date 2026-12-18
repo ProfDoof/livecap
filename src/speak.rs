@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
@@ -89,7 +90,7 @@ impl Voice {
     }
 
     /// Loads the voice to speak `lang`, which it must know.
-    pub fn open(model: &VoiceModel, lang: &Lang, speaker: Speaker) -> Result<Self> {
+    pub fn open(model: &VoiceModel, lang: &Lang, speaker: Speaker, threads: std::num::NonZeroU16) -> Result<Self> {
         if !Self::speaks(lang) {
             bail!("the voice cannot speak {lang}; it speaks {}", LANGUAGES.join(", "));
         }
@@ -103,7 +104,7 @@ impl Voice {
         m.tts_json = path(model.tts_json());
         m.unicode_indexer = path(model.unicode_indexer());
         m.voice_style = path(model.voice_styles());
-        config.model.num_threads = 4;
+        config.model.num_threads = i32::from(threads.get());
         config.model.provider = Some("cpu".into());
         // A translation is spoken as soon as it arrives, so it is one unit.
         config.max_num_sentences = 1;
@@ -111,10 +112,11 @@ impl Voice {
         Ok(Self { tts, speaker, lang: lang.clone() })
     }
 
-    pub fn say(&self, text: &Text) -> Result<Speech> {
+    /// Says `text` at `speed` (1 is normal; see [`catch_up_speed`]).
+    pub fn say(&self, text: &Text, speed: f32) -> Result<Speech> {
         let config = GenerationConfig {
             sid: i32::from(self.speaker.0),
-            speed: 1.0,
+            speed,
             num_steps: STEPS,
             extra: Some([("lang".to_owned(), serde_json::json!(primary(&self.lang)))].into()),
             ..Default::default()
@@ -126,6 +128,23 @@ impl Voice {
         let rate = u32::try_from(audio.sample_rate()).ok().and_then(SampleRate::new).context("the voice reported no sample rate")?;
         Ok(Speech { samples: audio.samples().to_vec(), rate })
     }
+}
+
+/// Speech further behind than this is spoken faster, to catch up.
+const SPEED_UP_AFTER: Duration = Duration::from_secs(3);
+/// The fastest speech is spoken, when it is almost far enough behind to skip.
+const FASTEST: f32 = 1.25;
+
+/// How fast to speak a phrase that would be heard `late` after it was
+/// translated: normal speed up to [`SPEED_UP_AFTER`], then faster in step with
+/// how late it is, up to [`FASTEST`] at `skip_after`, past which it is skipped.
+pub fn catch_up_speed(late: Duration, skip_after: Duration) -> f32 {
+    let Some(over) = late.checked_sub(SPEED_UP_AFTER) else { return 1.0 };
+    let range = skip_after.saturating_sub(SPEED_UP_AFTER).as_secs_f32();
+    if range <= 0.0 {
+        return 1.0;
+    }
+    1.0 + (FASTEST - 1.0) * (over.as_secs_f32() / range).min(1.0)
 }
 
 fn primary(lang: &Lang) -> &str {
@@ -141,6 +160,17 @@ mod tests {
         for (code, speaks) in [("es", true), ("es-MX", true), ("pt-BR", true), ("ga", false), ("zh", false)] {
             assert_eq!(Voice::speaks(&code.parse().unwrap()), speaks, "{code}");
         }
+    }
+
+    #[test]
+    fn speech_far_behind_is_spoken_faster() {
+        let skip = Duration::from_secs(10);
+        let speed = |secs: f32| catch_up_speed(Duration::from_secs_f32(secs), skip);
+        assert_eq!(speed(0.0), 1.0);
+        assert_eq!(speed(3.0), 1.0);
+        assert!((speed(6.5) - 1.125).abs() < 1e-4);
+        assert_eq!(speed(10.0), FASTEST);
+        assert_eq!(speed(30.0), FASTEST);
     }
 
     #[test]

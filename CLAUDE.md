@@ -152,7 +152,10 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
 - Kokoro and Piper cannot speak Spanish here: sherpa-onnx 2.0 dropped
   espeak-ng, so they would need our own text-to-phoneme step.
 - Measured end to end into BlackHole with Apple Translation: each phrase is
-  heard about 1-1.4 s after it ends. Speech more than 10 s behind is dropped.
+  heard about 1-1.4 s after it ends. A phrase that would be heard more than
+  3 s after it was translated is spoken faster (up to 1.25x at 10 s); past
+  10 s it is skipped. Lateness counts the audio still queued and the wait for
+  the voice. Skipping never cuts off the phrase being heard.
 
 ## Translation engines and defaults
 
