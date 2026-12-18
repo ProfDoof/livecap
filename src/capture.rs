@@ -107,7 +107,14 @@ where
                 dropped.fetch_add(1, Ordering::Relaxed);
             }
         },
-        |err| eprintln!("audio stream error: {err}"),
+        |err| {
+            // A glitch of a few milliseconds, not a failure: WASAPI loopback
+            // reports one whenever sound resumes after silence, and the
+            // captions carry on. Logging it made a clean run look broken.
+            if err.kind() != cpal::ErrorKind::Xrun {
+                eprintln!("audio stream error: {err}");
+            }
+        },
         None,
     )?;
     Ok(stream)
