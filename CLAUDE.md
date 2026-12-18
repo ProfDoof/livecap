@@ -131,7 +131,7 @@ Sessions keep their last minute of audio in memory, as recognition heard it
 Nothing reaches the disk unless it is saved:
 
 - the window's "Save audio" button, or "Save the Last Minute of Audio" in the
-  Mac menu bar, saves into `recordings` in the data folder;
+  Mac menu bar, saves into `recordings` in the local data folder;
 - `livecap run|file --save-audio <folder>` saves when the session ends.
 
 Each save is a `.wav` and a `.txt` with the captions and a `livecap file`
@@ -202,7 +202,7 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   keeping the previous launch's as `livecap.old.log`; output a parent process
   captures stays with that parent. Errors at startup are shown in a dialog on
   both platforms.
-- **Data folders:** models and the log go in the local data
+- **Data folders:** models, recordings and the log go in the local data
   folder (`src/folders.rs`), not roaming AppData, which roaming profiles copy
   to a server at sign-out. Folders left in the roaming one by earlier
   versions are moved on first use. The window's settings stay in roaming

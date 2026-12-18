@@ -24,10 +24,9 @@ use crate::translate::{Lang, Translation};
 /// How much audio is kept.
 pub const KEEP: Duration = Duration::from_secs(60);
 
-/// The folder saves go to by default: `recordings` in the data folder.
+/// The folder saves go to by default: `recordings` in the local data folder.
 pub fn default_dir() -> Result<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "livecap").context("could not find a data folder for this user")?;
-    Ok(dirs.data_dir().join("recordings"))
+    crate::folders::local("recordings")
 }
 
 /// The recent audio of one session, and its settled captions.
