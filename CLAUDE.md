@@ -17,12 +17,12 @@ Everything runs offline once models are downloaded.
 - **Stacked PRs** with the `gh stack` extension (`gh extension install
   github/gh-stack`). Bottom to top, on `main`, which already holds the
   pipeline, translators and models (once `feature/livecap`), the caption
-  window, menu bar and tray icon (once `feature/gui`), and saved settings
-  (once `feature/settings`):
+  window, menu bar and tray icon (once `feature/gui`), saved settings
+  (once `feature/settings`), and installers (once `feature/packaging`):
 
   | Branch | Contents |
   |---|---|
-  | `feature/packaging` | installers |
+  | `feature/debug-recordings` | the last minute of audio, saved for debugging |
 
   Make a change on the lowest branch it belongs to, commit there, then run
   `gh stack rebase` and `gh stack push` (or `gh stack submit`). Fixes to
@@ -123,6 +123,19 @@ The GUI's Models section does the same.
   mirrored at huggingface.co/ProfDoof101/livecap-sherpa-onnx, pinned the same
   way.
 
+## Debug recordings
+
+Sessions keep their last minute of audio in memory, as recognition heard it
+(mono 16 kHz), with the settled captions and translations of that stretch.
+Nothing reaches the disk unless it is saved:
+
+- the window's "Save audio" button, or "Save the Last Minute of Audio" in the
+  Mac menu bar, saves into `recordings` in the local data folder;
+- `livecap run|file --save-audio <folder>` saves when the session ends.
+
+Each save is a `.wav` and a `.txt` with the captions and a `livecap file`
+command that replays it with the same settings.
+
 ## Translation engines and defaults
 
 Speed for one sentence into one language, on an M5 MacBook and on Windows
@@ -188,7 +201,7 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   keeping the previous launch's as `livecap.old.log`; output a parent process
   captures stays with that parent. Errors at startup are shown in a dialog on
   both platforms.
-- **Data folders:** models and the log go in the local data
+- **Data folders:** models, recordings and the log go in the local data
   folder (`src/folders.rs`), not roaming AppData, which roaming profiles copy
   to a server at sign-out. Folders left in the roaming one by earlier
   versions are moved on first use. The window's settings stay in roaming

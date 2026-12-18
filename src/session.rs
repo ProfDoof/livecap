@@ -2,6 +2,7 @@
 //! translation on audio. Shared by the command line and the GUI.
 
 use std::num::NonZeroU16;
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use anyhow::Result;
@@ -11,6 +12,7 @@ use crate::audio::Conditioner;
 use crate::capture::{self, DeviceStream, Source};
 use crate::caption::Caption;
 use crate::models::{ModelStore, OpusSize};
+use crate::recording::Recent;
 use crate::transcribe::{Transcriber, Tuning};
 use crate::translate::{self, Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
 
@@ -72,6 +74,27 @@ impl TranslateOverrides {
     }
 }
 
+impl TranslateSettings {
+    /// The `livecap file` flags that set a session up the same way.
+    pub fn file_flags(&self) -> String {
+        use clap::ValueEnum;
+        let name = |e: Engine| e.to_possible_value().map(|v| v.get_name().to_owned()).unwrap_or_default();
+        let partials = match self.partials {
+            Partials::Off => "off".to_owned(),
+            Partials::Auto => "auto".to_owned(),
+            Partials::With(e) => name(e),
+        };
+        let size = self.opus.size.to_possible_value().map(|v| v.get_name().to_owned()).unwrap_or_default();
+        let mut flags = format!("--from {}", self.languages.from());
+        if !self.languages.to().is_empty() {
+            let to: Vec<_> = self.languages.to().iter().map(Lang::to_string).collect();
+            flags += &format!(" --to {}", to.join(","));
+        }
+        flags += &format!(" --engine {} --partials {partials} --opus-size {size}", name(self.engine));
+        flags
+    }
+}
+
 /// The default engine for finals: Apple's on macOS, TranslateGemma elsewhere.
 pub fn default_engine() -> Engine {
     Engine::default()
@@ -122,7 +145,7 @@ pub enum Event {
 
 /// Starts recognition and translation on their own threads. The returned
 /// channel closes once the audio ends and every translation is done.
-fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<Event>, JoinHandle<()>)> {
+fn start_pipeline(stream: DeviceStream, prepared: Prepared, recent: Arc<Recent>) -> Result<(Receiver<Event>, JoinHandle<()>)> {
     let Prepared { mut transcriber, translators, translate_partials, notes: _ } = prepared;
     let (events_tx, events) = unbounded();
     let workers = translators
@@ -148,9 +171,13 @@ fn start_pipeline(stream: DeviceStream, prepared: Prepared) -> Result<(Receiver<
         };
         // Ends when the audio source closes its sender.
         for buffer in stream.buffers {
-            transcriber.push(&conditioner.process(&buffer), &mut emit);
+            let audio = conditioner.process(&buffer);
+            recent.push(&audio);
+            transcriber.push(&audio, &mut emit);
         }
-        transcriber.push(&conditioner.flush(), &mut emit);
+        let audio = conditioner.flush();
+        recent.push(&audio);
+        transcriber.push(&audio, &mut emit);
         transcriber.finish(&mut emit);
         for worker in workers {
             worker.finish();
@@ -175,6 +202,7 @@ pub enum Update {
 /// the last translation. Loading can take seconds, so it never blocks the caller.
 pub struct LiveSession {
     stop: Sender<()>,
+    recent: Arc<Recent>,
 }
 
 impl LiveSession {
@@ -187,14 +215,24 @@ impl LiveSession {
         out: impl Fn(Update) + Send + 'static,
     ) -> Result<Self> {
         let (stop, stop_rx) = bounded(1);
+        // At normal speed, as the session heard it, so partials come as they did.
+        let flags = format!("--realtime {} {}", translate.file_flags(), tuning.file_flags());
+        let recent = Arc::new(Recent::new(flags));
+        let kept = recent.clone();
         thread::Builder::new().name("session".into()).spawn(move || {
-            let update = match run(&store, &source, &translate, &tuning, &stop_rx, &out) {
+            let update = match run(&store, &source, &translate, &tuning, &stop_rx, &kept, &out) {
                 Ok(dropped_buffers) => Update::Stopped { dropped_buffers },
                 Err(e) => Update::Failed(format!("{e:#}")),
             };
             out(update);
         })?;
-        Ok(Self { stop })
+        Ok(Self { stop, recent })
+    }
+
+    /// The last minute of audio and captions, which can be saved for
+    /// debugging. It outlives the session, so it can be saved afterwards.
+    pub fn recent(&self) -> Arc<Recent> {
+        self.recent.clone()
     }
 
     /// Something that stops the session when called, from any thread.
@@ -225,6 +263,7 @@ fn run(
     translate: &TranslateSettings,
     tuning: &Tuning,
     stop: &Receiver<()>,
+    recent: &Arc<Recent>,
     out: &impl Fn(Update),
 ) -> Result<u64> {
     let prepared = prepare(store, translate, tuning)?;
@@ -237,7 +276,7 @@ fn run(
     }
     let (capture, stream) = capture::start(source)?;
     out(Update::Listening { device: format!("{} ({})", capture.device_name, stream.format) });
-    let (events, pipeline) = start_pipeline(stream, prepared)?;
+    let (events, pipeline) = start_pipeline(stream, prepared, recent.clone())?;
 
     let mut capture = Some(capture);
     let mut dropped = 0;
@@ -245,7 +284,10 @@ fn run(
     loop {
         select! {
             recv(events) -> event => match event {
-                Ok(event) => out(Update::Event(event)),
+                Ok(event) => {
+                    recent.note(&event);
+                    out(Update::Event(event));
+                }
                 Err(_) => break,
             },
             recv(stop) -> _ => {

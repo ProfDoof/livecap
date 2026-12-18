@@ -7,6 +7,7 @@ mod models_panel;
 
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use crossbeam_channel::{Receiver, unbounded};
@@ -14,6 +15,7 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
+use crate::recording::{self, Recent};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update};
 use crate::transcribe::{self, Tuning};
 use crate::transcript::Transcript;
@@ -38,6 +40,21 @@ pub fn show_error(message: &str) {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = message;
+}
+
+/// Shows a file in Finder or Explorer; failing to is not worth reporting.
+fn reveal(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+    // explorer.exe reads its command line by hand and wants the path quoted
+    // after the comma; Rust's own quoting would wrap the whole argument.
+    #[cfg(windows)]
+    let _ = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn()
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = path;
 }
 
 /// Runs the window until it is closed. Must be called on the main thread.
@@ -262,6 +279,9 @@ struct App {
     languages: Vec<Lang>,
     /// Notes and the last error, shown under the toolbar.
     messages: Vec<String>,
+    /// The latest session's last minute of audio, kept after it ends so it
+    /// can still be saved, until the next session starts.
+    recent: Option<Arc<Recent>>,
     show_settings: bool,
     models: ModelsPanel,
     /// The first launch's choice of language packs, shown in place of the
@@ -335,6 +355,7 @@ impl App {
             transcript: Transcript::new(KEEP_LINES),
             languages: Vec::new(),
             messages: Vec::new(),
+            recent: None,
             show_settings: true,
             #[cfg(windows)]
             tray: None,
@@ -394,12 +415,33 @@ impl App {
             Ok(session) => {
                 self.transcript.clear();
                 self.languages = languages;
+                self.recent = Some(session.recent());
                 self.active = Some(Active { updates, status: Status::Loading(session) });
                 self.show_settings = false;
             }
             Err(e) => {
                 self.show_settings = true;
                 self.messages.push(format!("{e:#}"));
+            }
+        }
+    }
+
+    /// Saves the last minute of audio into the recordings folder and shows
+    /// the file, or says why it could not, in the settings, which also brings
+    /// the window up when saved from the tray or menu bar.
+    fn save_recording(&mut self) {
+        let saved = match &self.recent {
+            None => Err(anyhow!("there is no audio to save until captions have been started")),
+            Some(recent) => recording::default_dir().and_then(|dir| recent.save(&dir)),
+        };
+        match saved {
+            Ok(wav) => {
+                self.messages.push(format!("Saved the last minute of audio to {}", wav.display()));
+                reveal(&wav);
+            }
+            Err(e) => {
+                self.show_settings = true;
+                self.messages.push(format!("Could not save the audio: {e:#}"));
             }
         }
     }
@@ -466,6 +508,7 @@ impl App {
                     self.show_settings = true;
                     macos::move_here(frame);
                 }
+                MenuAction::SaveRecording => self.save_recording(),
                 MenuAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -515,6 +558,7 @@ impl App {
                     Some(_) => {} // already stopping
                 },
                 TrayAction::Settings => self.show_settings = true,
+                TrayAction::SaveRecording => self.save_recording(),
                 TrayAction::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -564,6 +608,12 @@ impl App {
             ui.toggle_value(&mut self.show_settings, "⚙ Settings");
             if ui.button("Clear").clicked() {
                 self.transcript.clear();
+            }
+            let save = ui
+                .add_enabled(self.recent.is_some(), egui::Button::new("Save audio"))
+                .on_hover_text("Save the last minute of audio and its captions, for debugging");
+            if save.clicked() {
+                self.save_recording();
             }
             let status = match self.active.as_ref().map(|a| &a.status) {
                 None => "Stopped".to_owned(),
@@ -1040,6 +1090,7 @@ mod macos {
         ToggleAllSpaces,
         Settings,
         Quit,
+        SaveRecording,
     }
 
     impl MenuAction {
@@ -1050,6 +1101,7 @@ mod macos {
                 3 => Self::ToggleAllSpaces,
                 4 => Self::Settings,
                 5 => Self::Quit,
+                6 => Self::SaveRecording,
                 _ => return None,
             })
         }
@@ -1135,6 +1187,7 @@ mod windows {
     pub enum TrayAction {
         ToggleCaptions,
         Settings,
+        SaveRecording,
         Quit,
     }
 
@@ -1152,12 +1205,14 @@ mod windows {
         pub fn new(ctx: &egui::Context) -> Result<Self> {
             let toggle = MenuItem::new("Start captions", true, None);
             let settings = MenuItem::new("Settings…", true, None);
+            let save = MenuItem::new("Save the last minute of audio", true, None);
             let quit = MenuItem::new("Quit livecap", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&toggle, &settings, &PredefinedMenuItem::separator(), &quit])?;
-            let ids: [(MenuId, TrayAction); 3] = [
+            menu.append_items(&[&toggle, &settings, &save, &PredefinedMenuItem::separator(), &quit])?;
+            let ids: [(MenuId, TrayAction); 4] = [
                 (toggle.id().clone(), TrayAction::ToggleCaptions),
                 (settings.id().clone(), TrayAction::Settings),
+                (save.id().clone(), TrayAction::SaveRecording),
                 (quit.id().clone(), TrayAction::Quit),
             ];
             let repaint = ctx.clone();
@@ -1199,7 +1254,7 @@ mod windows {
         ACTIONS.lock().unwrap().push(action);
         match action {
             TrayAction::Settings | TrayAction::ToggleCaptions => set_shown(true),
-            TrayAction::Quit => {}
+            TrayAction::SaveRecording | TrayAction::Quit => {}
         }
         repaint.request_repaint();
     }
