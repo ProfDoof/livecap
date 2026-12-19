@@ -17,7 +17,7 @@ use sherpa_onnx::{
 
 use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
 use crate::caption::{Caption, Final, Partial, Span, Text, Utterance};
-use crate::models::{RecognizerFiles, SpeechModels, WhisperSize};
+use crate::models::{Model, RecognizerFiles, SpeechModels, WhisperSize};
 use crate::translate::Lang;
 
 /// Audio kept from before the VAD fires, so a partial does not miss the first syllable.
@@ -49,8 +49,10 @@ const WHISPER_HEARS: [&str; 100] = [
     "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
 ];
 
-/// Which model turns speech into text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// Which model turns speech into text. Saved by its name, as on the command
+/// line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(into = "String", try_from = "String")]
 pub enum Recognizer {
     /// Parakeet TDT 0.6B v3: 25 European languages, the fastest. It cannot
     /// be told the language.
@@ -61,6 +63,26 @@ pub enum Recognizer {
 }
 
 impl Recognizer {
+    /// Every recognizer: Parakeet, then the Whisper models.
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Parakeet).chain(WhisperSize::ALL.into_iter().map(Self::Whisper))
+    }
+
+    /// The model to download for it.
+    pub fn model(self) -> Model {
+        match self {
+            Self::Parakeet => Model::Speech,
+            Self::Whisper(size) => Model::Whisper(size),
+        }
+    }
+
+    /// Its name for people: "Parakeet", "Whisper turbo".
+    pub fn title(self) -> String {
+        match self {
+            Self::Parakeet => "Parakeet".into(),
+            Self::Whisper(size) => format!("Whisper {}", size.name()),
+        }
+    }
 
     /// The languages it hears, by name.
     pub fn languages(self) -> Vec<Lang> {
@@ -89,6 +111,20 @@ impl std::fmt::Display for Recognizer {
             Self::Parakeet => f.write_str("parakeet"),
             Self::Whisper(size) => write!(f, "whisper-{}", size.name()),
         }
+    }
+}
+
+impl From<Recognizer> for String {
+    fn from(r: Recognizer) -> Self {
+        r.to_string()
+    }
+}
+
+impl TryFrom<String> for Recognizer {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
     }
 }
 

@@ -21,7 +21,7 @@ use crate::recording::{self, Recent};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
 use crate::models::{NonCommercialUse, Terms};
 use crate::speak::{self, SpeakSession, VoiceChoice};
-use crate::transcribe::{self, Tuning};
+use crate::transcribe::{Recognizer, Tuning};
 use crate::transcript::Transcript;
 use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
 use models_page::{ModelsPage, Request, Setup, SetupOutcome, Shared, Tab};
@@ -185,6 +185,10 @@ struct Form {
     /// The user says they use livecap only for non-commercial purposes, which
     /// non-commercial voices need.
     non_commercial: bool,
+    /// What turns speech into text, for captions and speaking alike. One
+    /// that is not downloaded gives way to one that is.
+    #[serde(deserialize_with = "lenient")]
+    recognizer: Recognizer,
     /// A file to play instead of live audio, from the command line. Never saved.
     #[serde(skip)]
     play: Option<PathBuf>,
@@ -218,6 +222,7 @@ impl Default for Form {
             mode: Mode::Captions,
             speak: SpeakForm::default(),
             non_commercial: false,
+            recognizer: Recognizer::Parakeet,
             play: None,
             source: SourceKind::default(),
             device: None,
@@ -605,7 +610,7 @@ impl App {
             self.notes.0.send(format!("{device} is not connected, so the system default is used.")).ok();
         }
         let languages = translate.languages.to().to_vec();
-        let session = LiveSession::start(self.store.clone(), source, translate, Tuning::default(), out)?;
+        let session = LiveSession::start(self.store.clone(), source, translate, self.tuning()?, out)?;
         Ok((Running::Captions(session), languages))
     }
 
@@ -636,7 +641,7 @@ impl App {
             self.store.clone(),
             source,
             translate,
-            Tuning::default(),
+            self.tuning()?,
             voice,
             self.permit(),
             speak::VOICE_THREADS,
@@ -988,6 +993,8 @@ impl App {
         // that a better voice installed later is used.
         let in_use = self.form.speak.to.as_ref().and_then(|to| self.voice_to_use(to));
         let automatic = in_use.is_some() && in_use.as_ref() != self.form.speak.voice.as_ref();
+        let (recognizers, recognizer) = (self.models.recognizers(), self.recognizer());
+        let chosen_recognizer = &mut self.form.recognizer;
         let speak = &mut self.form.speak;
         let (mut refresh, mut preview) = (false, false);
         let busy = self.previewing.load(std::sync::atomic::Ordering::Relaxed);
@@ -1004,6 +1011,9 @@ impl App {
                 mic.response.labelled_by(label.id);
                 refresh |= refresh_button(ui).clicked();
             });
+            ui.end_row();
+            let label = ui.label("Recognition");
+            recognizer_choice(ui, "speak-recognizer", chosen_recognizer, &recognizers, recognizer).labelled_by(label.id);
             ui.end_row();
             let label = ui.label("You speak");
             more_from = lang_pick::one(ui, "speak-from", &label, &mut speak.from, &heard, heard.is_empty().then_some("Download speech recognition…"));
@@ -1136,8 +1146,12 @@ impl App {
             ui.separator();
             ui.heading("Translate");
             let (heard, into) = (self.heard_options(), self.into_options(self.form.from.as_ref(), self.form.engine));
+            let (installed, in_use) = (self.models.recognizers(), self.recognizer());
             let (mut more_from, mut more_into) = (None, None);
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
+                let label = ui.label("Recognition");
+                recognizer_choice(ui, "recognizer", &mut self.form.recognizer, &installed, in_use).labelled_by(label.id);
+                ui.end_row();
                 let label = ui.label("Spoken language");
                 more_from = lang_pick::one(ui, "from", &label, &mut self.form.from, &heard, heard.is_empty().then_some("Download speech recognition…"));
                 ui.end_row();
@@ -1258,11 +1272,25 @@ impl App {
 }
 
 impl App {
-    /// The spoken languages to choose from: those speech recognition hears,
-    /// once it is downloaded.
-    fn heard_options(&self) -> Vec<Lang> {
-        if self.models.has_speech() { transcribe::Recognizer::Parakeet.languages() } else { Vec::new() }
+    /// The recognizer to use: the one chosen if it is downloaded, otherwise
+    /// the first that is. `None` while none is.
+    fn recognizer(&self) -> Option<Recognizer> {
+        let installed = self.models.recognizers();
+        if installed.contains(&self.form.recognizer) { Some(self.form.recognizer) } else { installed.first().copied() }
     }
+
+    /// The tuning for a session: the defaults, with the recognizer to use.
+    fn tuning(&self) -> Result<Tuning> {
+        let recognizer = self.recognizer().context("download speech recognition under Models first")?;
+        Ok(Tuning { recognizer, ..Tuning::default() })
+    }
+
+    /// The spoken languages to choose from: those the recognizer in use
+    /// hears, once one is downloaded.
+    fn heard_options(&self) -> Vec<Lang> {
+        self.recognizer().map(Recognizer::languages).unwrap_or_default()
+    }
+
 
     /// The languages the chosen engine can translate the spoken language
     /// into with what is downloaded: any, for TranslateGemma or Apple
@@ -1318,6 +1346,32 @@ fn refresh_button(ui: &mut egui::Ui) -> egui::Response {
     let button = ui.small_button("⟳").on_hover_text("Look for devices again");
     button.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Look for devices again"));
     button
+}
+
+/// A drop-down of the downloaded recognizers, showing `in_use`, the one
+/// sessions would use. Returns its response, to name it for screen readers.
+fn recognizer_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    choice: &mut Recognizer,
+    installed: &[Recognizer],
+    in_use: Option<Recognizer>,
+) -> egui::Response {
+    let shown = in_use.map_or_else(|| "Not downloaded".into(), Recognizer::title);
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(shown)
+        .width(200.0)
+        .show_ui(ui, |ui| {
+            for &r in installed {
+                let hint = match r {
+                    Recognizer::Parakeet => "25 European languages; the fastest",
+                    Recognizer::Whisper(_) => "About 100 languages, told which one it hears; slower",
+                };
+                ui.selectable_value(choice, r, r.title()).on_hover_text(hint);
+            }
+            ui.label(RichText::new("More under Models > Transcription").weak());
+        })
+        .response
 }
 
 /// A drop-down of the engines. Returns its response, to name it for screen readers.
@@ -1941,5 +1995,17 @@ mod tests {
         let none = ron::to_string(&Form::default()).unwrap();
         assert!(none.contains(r#"voice:"""#), "{none}");
         assert_eq!(ron::from_str::<Form>(&none).unwrap().speak.voice, None);
+    }
+
+    #[test]
+    fn the_recognizer_is_saved_by_name() {
+        let form = Form { recognizer: "whisper-turbo".parse().unwrap(), ..Form::default() };
+        let saved = ron::to_string(&form).unwrap();
+        assert!(saved.contains(r#"recognizer:"whisper-turbo""#), "{saved}");
+        assert_eq!(ron::from_str::<Form>(&saved).unwrap().recognizer, form.recognizer);
+        // One no longer offered is Parakeet again, and nothing else is lost.
+        let gone = saved.replace("whisper-turbo", "whisper-huge");
+        let read = ron::from_str::<Form>(&gone).unwrap();
+        assert_eq!((read.recognizer, read.from), (Recognizer::Parakeet, form.from));
     }
 }

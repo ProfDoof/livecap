@@ -14,7 +14,8 @@ use std::thread;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
-use crate::models::{Cancelled, Catalog, Licence, Model, ModelStore, Offer, OpusPair, OpusSize, PiperEntry, Progress, Terms};
+use crate::models::{Cancelled, Catalog, Licence, Model, ModelStore, Offer, OpusPair, OpusSize, PiperEntry, Progress, Terms, WhisperSize};
+use crate::transcribe::Recognizer;
 use crate::speak::VoiceChoice;
 use crate::translate::Lang;
 
@@ -181,8 +182,14 @@ impl ModelsPage {
         &self.installed
     }
 
+    /// Whether any speech recognition is downloaded.
     pub fn has_speech(&self) -> bool {
-        self.installed.contains(&Model::Speech)
+        !self.recognizers().is_empty()
+    }
+
+    /// The recognizers downloaded: Parakeet, then the Whisper models.
+    pub fn recognizers(&self) -> Vec<Recognizer> {
+        Recognizer::all().filter(|r| self.installed.contains(&r.model())).collect()
     }
 
     /// Whether a voice for speaking translations is downloaded.
@@ -510,11 +517,27 @@ impl ModelsPage {
                 ui,
                 &Model::Speech,
                 "Parakeet TDT 0.6B v3",
-                "25 European languages, with Silero voice detection",
+                "25 European languages, with Silero voice detection. The fastest",
                 shared,
                 actions,
             );
+            for size in WhisperSize::ALL {
+                let details = match size {
+                    WhisperSize::Turbo => "About 100 languages. Slower than Parakeet: about 1 s after each phrase",
+                    WhisperSize::Tiny | WhisperSize::Base => "About 100 languages. Fast, but often wrong",
+                    WhisperSize::Small => "About 100 languages. Faster than turbo, less accurate",
+                    WhisperSize::Medium => "About 100 languages. Slower than turbo, and no more accurate",
+                    WhisperSize::LargeV3 => "About 100 languages. A little more accurate than turbo, and much slower",
+                };
+                let model = Model::Whisper(size);
+                self.model_row(ui, &model, &Recognizer::Whisper(size).title(), details, shared, actions);
+            }
         });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Whisper is told the spoken language, so it suits short phrases and languages Parakeet does not hear.")
+                .weak(),
+        );
     }
 
     fn translation(&mut self, ui: &mut egui::Ui, shared: &Shared<'_>, actions: &mut Vec<Action>) {
