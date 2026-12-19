@@ -323,6 +323,9 @@ struct Look {
     opacity: f32,
     show_original: bool,
     always_on_top: bool,
+    /// Hide the window whenever nothing is running and settings are closed.
+    /// Off by default: a window that vanishes on Stop looks like a crash.
+    hide_when_idle: bool,
     /// Follow the user onto every Space, or stay on one.
     #[cfg(target_os = "macos")]
     all_spaces: bool,
@@ -335,6 +338,7 @@ impl Default for Look {
             opacity: 0.75,
             show_original: true,
             always_on_top: true,
+            hide_when_idle: false,
             #[cfg(target_os = "macos")]
             all_spaces: false,
         }
@@ -444,6 +448,10 @@ struct App {
     /// Whether the window was last shown or hidden; `None` before the first frame.
     #[cfg(any(target_os = "macos", windows))]
     window_shown: Option<bool>,
+    /// The user put the window away with its close button; the menu bar or
+    /// tray brings it back.
+    #[cfg(any(target_os = "macos", windows))]
+    put_away: bool,
     /// Quit was chosen from the menu bar or tray, so closing the window must not be stopped.
     #[cfg(any(target_os = "macos", windows))]
     quitting: bool,
@@ -489,6 +497,8 @@ impl App {
             menu_shown: None,
             #[cfg(any(target_os = "macos", windows))]
             window_shown: None,
+            #[cfg(any(target_os = "macos", windows))]
+            put_away: false,
             #[cfg(any(target_os = "macos", windows))]
             quitting: false,
             #[cfg(windows)]
@@ -780,13 +790,20 @@ impl App {
         for action in macos::take_menu_actions() {
             match action {
                 MenuAction::ToggleCaptions => match &self.active {
-                    None => self.start(ctx),
+                    None => {
+                        self.put_away = false;
+                        self.start(ctx);
+                    }
                     Some(Active { status, .. }) if status.is_running() => self.stop(),
                     Some(_) => {} // already stopping
                 },
-                MenuAction::MoveHere => macos::move_here(frame),
+                MenuAction::MoveHere => {
+                    self.put_away = false;
+                    macos::move_here(frame);
+                }
                 MenuAction::ToggleAllSpaces => self.look.all_spaces = !self.look.all_spaces,
                 MenuAction::Settings => {
+                    self.put_away = false;
                     self.show_settings = true;
                     macos::move_here(frame);
                 }
@@ -800,12 +817,13 @@ impl App {
             }
         }
         // The window's close button puts the app away rather than quitting it:
-        // it stops captions and closes settings, which hides the window below.
+        // it stops captions and hides the window, until the user brings it back.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.stop();
             self.show_settings = false;
             self.models.open = false;
+            self.put_away = true;
         }
         let all = self.look.all_spaces;
         if self.spaces_applied != Some(all) {
@@ -822,9 +840,7 @@ impl App {
             macos::update_menu_bar(shown);
             self.menu_shown = Some(shown);
         }
-        // With the menu bar icon to bring it back, the window only needs to be
-        // seen while there are captions to show or settings to change.
-        let wanted = self.active.is_some() || self.show_settings || self.models.open;
+        let wanted = self.window_wanted();
         if self.window_shown != Some(wanted) {
             macos::set_shown(frame, wanted);
             self.window_shown = Some(wanted);
@@ -841,13 +857,23 @@ impl App {
             return;
         }
         for action in windows::take_tray_actions() {
+            // `act` already showed the window for these.
+            if matches!(action, TrayAction::Settings | TrayAction::Models | TrayAction::ToggleCaptions) {
+                self.window_shown = Some(true);
+            }
             match action {
                 TrayAction::ToggleCaptions => match &self.active {
-                    None => self.start(ctx),
+                    None => {
+                        self.put_away = false;
+                        self.start(ctx);
+                    }
                     Some(Active { status, .. }) if status.is_running() => self.stop(),
                     Some(_) => {} // already stopping
                 },
-                TrayAction::Settings => self.show_settings = true,
+                TrayAction::Settings => {
+                    self.put_away = false;
+                    self.show_settings = true;
+                }
                 TrayAction::SaveRecording => self.save_recording(),
                 TrayAction::ToggleMute => self.toggle_mute(),
                 TrayAction::Models => self.open_models(),
@@ -858,12 +884,13 @@ impl App {
             }
         }
         // The window's close button puts the app away rather than quitting it:
-        // it stops captions and closes settings, which hides the window below.
+        // it stops captions and hides the window, until the user brings it back.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.stop();
             self.show_settings = false;
             self.models.open = false;
+            self.put_away = true;
         }
         let shown = MenuState {
             running: self.active.as_ref().is_some_and(|a| a.status.is_running()),
@@ -876,11 +903,13 @@ impl App {
             tray.show(shown);
             self.tray_shown = Some(shown);
         }
-        // With the tray icon to bring it back, the window only needs to be
-        // seen while there are captions to show or settings to change.
-        let wanted = self.active.is_some() || self.show_settings || self.models.open;
+        let wanted = self.window_wanted();
         if self.window_shown != Some(wanted) {
-            windows::set_shown(wanted);
+            if wanted {
+                windows::set_shown(true);
+            } else {
+                windows::hide_into(self.tray.as_ref().and_then(windows::Tray::rect));
+            }
             self.window_shown = Some(wanted);
         }
     }
@@ -1210,8 +1239,20 @@ impl App {
         }
     }
 
+    /// Whether the window should be on screen: unless the user put it away,
+    /// or, with "hide when idle", nothing is running and settings are closed.
+    #[cfg(any(target_os = "macos", windows))]
+    fn window_wanted(&self) -> bool {
+        let busy = self.active.is_some() || self.show_settings || self.models.open;
+        window_wanted(self.put_away, self.look.hide_when_idle, busy)
+    }
+
     /// Opens the Models page on the tab that matters most now.
     fn open_models(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            self.put_away = false;
+        }
         let speaking = self.form.mode == Mode::Speak;
         let tab = if !self.models.has_speech() {
             Tab::Transcription
@@ -1234,6 +1275,12 @@ impl App {
             let level = if self.look.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
         }
+        #[cfg(any(target_os = "macos", windows))]
+        ui.checkbox(&mut self.look.hide_when_idle, "Hide the window when nothing is running").on_hover_text(if cfg!(windows) {
+            "After Stop, or when settings close, the window goes to the tray icon. Click the icon to bring it back."
+        } else {
+            "After Stop, or when settings close, the window goes to the menu bar icon. Click the icon to bring it back."
+        });
         #[cfg(target_os = "macos")]
         ui.checkbox(&mut self.look.all_spaces, "Show on every Space")
             .on_hover_text("Follow you to every desktop. Otherwise, use the menu bar icon to bring it to you.");
@@ -1368,6 +1415,13 @@ fn unheard(recognizer: Recognizer, spoken: &Lang, installed: &[Recognizer]) -> O
         None => String::new(),
     };
     Some(format!("{} does not hear {}: choose another spoken language{other}.", recognizer.title(), spoken.label()))
+}
+
+/// Whether the window should be on screen. `busy`: a session is running,
+/// or settings or the Models page are open.
+#[cfg(any(target_os = "macos", windows, test))]
+fn window_wanted(put_away: bool, hide_when_idle: bool, busy: bool) -> bool {
+    !put_away && (busy || !hide_when_idle)
 }
 
 /// The recognizer to use: `chosen` if it is `installed`, otherwise the first
@@ -1787,7 +1841,11 @@ mod windows {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, SetForegroundWindow, ShowWindow};
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+        ShowWindow, SystemParametersInfoW,
+    };
 
     /// A tray choice, acted on at the next frame.
     #[derive(Clone, Copy, Debug)]
@@ -1811,6 +1869,13 @@ mod windows {
     }
 
     impl Tray {
+        /// Where the icon is on screen, in pixels, if Windows says.
+        pub fn rect(&self) -> Option<RECT> {
+            let r = self.icon.rect()?;
+            let (x, y) = (r.position.x as i32, r.position.y as i32);
+            Some(RECT { left: x, top: y, right: x + r.size.width as i32, bottom: y + r.size.height as i32 })
+        }
+
         /// Adds the icon and its menu. Call on the main thread.
         pub fn new(ctx: &egui::Context) -> Result<Self> {
             let toggle = MenuItem::new("Start captions", true, None);
@@ -1911,6 +1976,67 @@ mod windows {
             if shown {
                 SetForegroundWindow(hwnd);
             }
+        }
+    }
+
+    /// How long the window takes to shrink into the tray.
+    const HIDE_STEPS: u32 = 12;
+    const HIDE_STEP: std::time::Duration = std::time::Duration::from_millis(14);
+
+    /// Hides the window, first shrinking it into the tray icon at `tray`, so
+    /// it is seen to go there rather than to close. Without the icon's place,
+    /// or with Windows' animations turned off, it just hides. The window keeps
+    /// its place and size for when it comes back.
+    pub fn hide_into(tray: Option<RECT>) {
+        let hwnd = WINDOW.load(Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        let hwnd = hwnd as *mut std::ffi::c_void;
+        let mut from = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut animate = 1i32;
+        // SAFETY: `hwnd` is our window, which lives until the process ends,
+        // and this is the main thread, which owns it. The pointers are to
+        // locals that outlive the calls.
+        unsafe {
+            let shown = GetWindowRect(hwnd, &mut from) != 0;
+            let allowed = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut animate).cast(), 0) != 0;
+            if let Some(to) = tray
+                && shown
+                && (!allowed || animate != 0)
+            {
+                for step in 1..=HIDE_STEPS {
+                    let r = shrink_step(from, to, step as f32 / HIDE_STEPS as f32);
+                    SetWindowPos(
+                        hwnd,
+                        std::ptr::null_mut(),
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    std::thread::sleep(HIDE_STEP);
+                }
+            }
+            ShowWindow(hwnd, SW_HIDE);
+            if shown {
+                let (w, h) = (from.right - from.left, from.bottom - from.top);
+                SetWindowPos(hwnd, std::ptr::null_mut(), from.left, from.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// The window's rectangle `t` (0 to 1) of the way from `from` into `to`,
+    /// eased so it speeds up as it goes.
+    pub(super) fn shrink_step(from: RECT, to: RECT, t: f32) -> RECT {
+        let t = t.clamp(0.0, 1.0) * t.clamp(0.0, 1.0);
+        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * t).round() as i32;
+        RECT {
+            left: lerp(from.left, to.left),
+            top: lerp(from.top, to.top),
+            right: lerp(from.right, to.right),
+            bottom: lerp(from.bottom, to.bottom),
         }
     }
 
@@ -2019,6 +2145,32 @@ mod tests {
         let none = ron::to_string(&Form::default()).unwrap();
         assert!(none.contains(r#"voice:"""#), "{none}");
         assert_eq!(ron::from_str::<Form>(&none).unwrap().speak.voice, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_window_shrinks_into_the_tray() {
+        use windows_sys::Win32::Foundation::RECT;
+        let from = RECT { left: 100, top: 100, right: 860, bottom: 400 };
+        let to = RECT { left: 1800, top: 1050, right: 1824, bottom: 1074 };
+        let at = |t| super::windows::shrink_step(from, to, t);
+        let (start, mid, end) = (at(0.0), at(0.5), at(1.0));
+        assert_eq!((start.left, start.bottom), (from.left, from.bottom));
+        assert_eq!((end.left, end.top, end.right, end.bottom), (to.left, to.top, to.right, to.bottom));
+        // Eased: a quarter of the way at half time, and getting smaller.
+        assert_eq!(mid.left, 100 + (1700.0_f32 * 0.25).round() as i32);
+        assert!(mid.right - mid.left < from.right - from.left && mid.right - mid.left > to.right - to.left);
+    }
+
+    #[test]
+    fn the_window_stays_until_it_is_put_away() {
+        // Stopped, settings closed: still shown, unless asked otherwise.
+        assert!(window_wanted(false, false, false));
+        assert!(!window_wanted(false, true, false));
+        assert!(window_wanted(false, true, true));
+        // Put away with the close button: hidden either way.
+        assert!(!window_wanted(true, false, true));
+        assert!(!window_wanted(true, true, false));
     }
 
     #[test]
