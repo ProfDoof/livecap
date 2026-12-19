@@ -330,15 +330,17 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
     the freed handles, so a line they print there could still land in a file.
 - **Product decisions:**
   - (macOS) It shows on one Space by default, with a setting for every Space.
-  - The window is hidden unless captions are running or settings are open.
-  - The close button stops captions and hides the window; Quit is in the menu
-    bar (macOS) or the tray icon's menu (Windows). A left click on the tray
-    icon opens the settings.
+  - The window stays on screen after Stop and after settings close: a window
+    that vanishes looks like a crash. Only the close button puts it away
+    (stopping captions), or, with "Hide the window when nothing is running"
+    in the Look settings, being idle with settings closed. On Windows it
+    shrinks into the tray icon as it hides, unless Windows' animations are
+    off, so it is seen to go there.
+  - Quit is in the menu bar (macOS) or the tray icon's menu (Windows). A
+    left click on the tray icon opens the settings.
 
 ## Open work
 
-- Live microphone capture has not been tested on Windows (system audio has,
-  through WASAPI loopback).
 - Non-ASCII model folders on Windows work where 8.3 short names exist (see
   Lessons learned). On a volume without them, Opus-MT would still fail in a
   folder outside the ANSI code page.
