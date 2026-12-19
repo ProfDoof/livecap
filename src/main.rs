@@ -28,7 +28,7 @@ use crossbeam_channel::unbounded;
 use capture::{Pace, Source, SourceKind};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
-use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
+use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Recognizer, Tuning};
 use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
 use speak::{SpeakSession, VoiceChoice};
 use translate::{Engine, Lang, Languages, Partials, Translation};
@@ -230,6 +230,10 @@ impl TranslateArgs {
 
 #[derive(Args)]
 struct TuningArgs {
+    /// What turns speech into text: parakeet (25 European languages, fastest),
+    /// or a Whisper model (about 100 languages), such as whisper-turbo.
+    #[arg(long, default_value_t)]
+    recognizer: Recognizer,
     /// Where speech recognition runs.
     #[arg(long, value_enum, default_value_t = Provider::Cpu)]
     provider: Provider,
@@ -258,6 +262,7 @@ struct TuningArgs {
 impl TuningArgs {
     fn tuning(&self) -> Tuning {
         Tuning {
+            recognizer: self.recognizer,
             provider: self.provider,
             threads: self.threads,
             min_silence: Positive::from_millis(self.silence_ms),

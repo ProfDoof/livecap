@@ -5,7 +5,7 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, never, select, unbounded};
 
 use crate::audio::Conditioner;
@@ -13,7 +13,7 @@ use crate::capture::{self, DeviceStream, Source};
 use crate::caption::Caption;
 use crate::models::{ModelStore, OpusSize};
 use crate::recording::Recent;
-use crate::transcribe::{Transcriber, Tuning};
+use crate::transcribe::{Recognizer, Transcriber, Tuning};
 use crate::translate::{self, Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
 
 /// What to translate into, and how.
@@ -110,7 +110,14 @@ struct Prepared {
 }
 
 fn prepare(store: &ModelStore, translate: &TranslateSettings, tuning: &Tuning) -> Result<Prepared> {
-    let speech = store.speech()?;
+    let spoken = translate.languages.from();
+    let speech = match tuning.recognizer {
+        Recognizer::Parakeet => store.speech()?,
+        Recognizer::Whisper(size) => store.whisper(size)?,
+    };
+    if !tuning.recognizer.hears(spoken) {
+        bail!("{} does not hear {spoken}; it hears {}", tuning.recognizer, tuning.recognizer.languages().iter().map(Lang::as_str).collect::<Vec<_>>().join(", "));
+    }
     let open = |engine, pair: &Pair| translate::open(engine, store, pair, translate.opus, translate.gemma);
     let mut notes = Vec::new();
     let mut translators = Vec::new();
@@ -133,7 +140,7 @@ fn prepare(store: &ModelStore, translate: &TranslateSettings, tuning: &Tuning) -
         };
         translators.push((to.clone(), lanes));
     }
-    let transcriber = Transcriber::new(&speech, tuning)?;
+    let transcriber = Transcriber::new(&speech, tuning, spoken)?;
     Ok(Prepared { transcriber, translators, translate_partials: translate.partials != Partials::Off, notes })
 }
 

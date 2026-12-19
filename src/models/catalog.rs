@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use super::licence::{Licence, Terms, terms_of};
 use super::voices::{PiperEntry, PiperId};
-use super::{GEMMA_DIR, GEMMA_FILE, OPUS_FILES, OpusSize, PARAKEET_DIR, SILERO_FILE, SUPERTONIC_DIR};
+use super::{GEMMA_DIR, GEMMA_FILE, OPUS_FILES, OpusSize, PARAKEET_DIR, SILERO_FILE, SUPERTONIC_DIR, WhisperSize};
 use crate::translate::Lang;
 
 /// The Hugging Face repo of Opus-MT models converted for CTranslate2, filled
@@ -40,6 +40,9 @@ const SUPERTONIC_FILES: &str =
 pub enum Model {
     /// Speech recognition (Parakeet) and voice detection (Silero). Captions need it.
     Speech,
+    /// A Whisper model, with its own voice detection: speech recognition in
+    /// about 100 languages, told which one it hears.
+    Whisper(WhisperSize),
     /// TranslateGemma 12B, the GPU translator.
     Gemma,
     /// One Opus-MT translation model.
@@ -71,6 +74,7 @@ impl Model {
     pub(super) fn entries(&self) -> Vec<String> {
         match self {
             Self::Speech => vec![SILERO_FILE.into(), PARAKEET_DIR.into()],
+            Self::Whisper(size) => vec![size.dir()],
             Self::Gemma => vec![GEMMA_DIR.into()],
             Self::OpusMt(pair) => vec![pair.folder()],
             Self::Supertonic => vec![SUPERTONIC_DIR.into()],
@@ -88,6 +92,7 @@ impl fmt::Display for Model {
         // pad, so that widths such as {:<30} line names up.
         let name = match self {
             Self::Speech => "speech".to_owned(),
+            Self::Whisper(size) => size.dir(),
             Self::Gemma => "translategemma".to_owned(),
             Self::OpusMt(pair) => pair.folder(),
             Self::Supertonic => "supertonic".to_owned(),
@@ -107,6 +112,10 @@ impl FromStr for Model {
             "supertonic" => return Ok(Self::Supertonic),
             _ => {}
         }
+        if let Some(size) = s.strip_prefix("whisper-") {
+            let sizes = WhisperSize::ALL.map(|s| format!("whisper-{}", s.name())).join(", ");
+            return WhisperSize::from_name(size).map(Self::Whisper).ok_or_else(|| format!("{s:?} is not a Whisper model: use {sizes}"));
+        }
         if let Some(voice) = s.strip_prefix("piper-") {
             return PiperEntry::find(voice)
                 .map(|v| Self::Piper(v.id()))
@@ -116,7 +125,7 @@ impl FromStr for Model {
         let sized = [OpusSize::Big, OpusSize::Base]
             .into_iter()
             .find_map(|size| Some((size, s.strip_prefix(size.prefix())?.strip_prefix('-')?)));
-        let invalid = || format!("{s:?} is not a model: use speech, translategemma, supertonic, a name such as opus-mt-tc-big-en-fr, or piper- and a voice");
+        let invalid = || format!("{s:?} is not a model: use speech, whisper-turbo, translategemma, supertonic, a name such as opus-mt-tc-big-en-fr, or piper- and a voice");
         let (size, pair) = sized.ok_or_else(invalid)?;
         // Opus-MT names use plain codes, without the subtags a Lang allows.
         let [from, to] = pair.split('-').collect::<Vec<_>>()[..] else { return Err(invalid()) };
@@ -259,6 +268,85 @@ impl Offer {
     }
 }
 
+/// A Whisper model's int8 files, from the sherpa-onnx maintainer's
+/// conversion on Hugging Face: the repo, its commit, and each file's size and
+/// SHA-256 (encoder, decoder, tokens).
+struct WhisperFiles {
+    commit: &'static str,
+    encoder: (u64, &'static str),
+    decoder: (u64, &'static str),
+    tokens: (u64, &'static str),
+}
+
+/// Every size's tokens.txt: the same 816,730 bytes.
+const WHISPER_TOKENS: (u64, &str) = (816_730, "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126");
+
+fn whisper_files(size: WhisperSize) -> WhisperFiles {
+    let (commit, encoder, decoder) = match size {
+        WhisperSize::Turbo => (
+            "2ca6ff69fc878651b770880507669577ac41c2ff",
+            (674_716_297, "b02dcdf54f348741e93fe732b67d933c8dcb6735655f710640143081db38878b"),
+            (361_080_764, "20accd02388482eb3a46bd615631adfdc85e1eb2c7db9ea3f02a40ffe6b81547"),
+        ),
+        WhisperSize::Tiny => (
+            "65176e2deb88badc814a94058666cadccc29b61c",
+            (12_937_772, "d24fb083ae3b1041fc24e97971d60e280c9342201fbb67b0ab428a8b4a51a434"),
+            (89_855_401, "d2fece8dd42771f1df975c6c0445770d0c292bf7547c2cae04a6c0cc57540925"),
+        ),
+        WhisperSize::Base => (
+            "bb53ee204431c90d314c1cc08d28d23e5b7927cc",
+            (29_120_534, "0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11"),
+            (130_672_026, "9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d"),
+        ),
+        WhisperSize::Small => (
+            "8f3c18b358db4d1f2fc1eae49d75cd20989e4309",
+            (112_442_483, "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9"),
+            (262_226_114, "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee"),
+        ),
+        WhisperSize::Medium => (
+            "8c31d28503847560985df21f90e14f0c736e075e",
+            (374_196_283, "1c54582b4d829de0089f6cb63bbbdb3bf7555398bacaf855fbecf1a84dfd193e"),
+            (571_059_257, "595d00a338a365a7bfa0ca7f296cabc639583bef770ab6130df90f49a6412747"),
+        ),
+        WhisperSize::LargeV3 => (
+            "2a6507094dd6020d939d78e3f1834a1d06267fca",
+            (766_671_985, "d531cf17248acc43e8c09b472a0877055e770877857a5332fc1304b36534ec85"),
+            (1_008_265_203, "ebc6bfd88e162a46cb3edee8a7e727e1dcbc65cabecb19e2573695e4d495e1af"),
+        ),
+    };
+    WhisperFiles { commit, encoder, decoder, tokens: WHISPER_TOKENS }
+}
+
+impl Offer {
+    /// A Whisper model, with Silero VAD in its folder. Whisper's weights are MIT.
+    fn whisper(size: WhisperSize) -> Self {
+        let files = whisper_files(size);
+        let (name, dir) = (size.name(), size.dir());
+        let base = format!("https://huggingface.co/csukuangfj/sherpa-onnx-whisper-{name}/resolve/{}", files.commit);
+        let part = |file: String, (bytes, sha256): (u64, &str)| Part {
+            url: format!("{base}/{file}"),
+            bytes,
+            sha256: Sha256::hex(sha256),
+            unpack: Unpack::File(PathBuf::from(&dir).join(file)),
+        };
+        Self::new(
+            Model::Whisper(size),
+            Licence::Mit,
+            vec![
+                Part {
+                    url: format!("{MIRROR_FILES}/{SILERO_FILE}"),
+                    bytes: 643_854,
+                    sha256: Sha256::hex("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+                    unpack: Unpack::File(PathBuf::from(&dir).join(SILERO_FILE)),
+                },
+                part(format!("{name}-encoder.int8.onnx"), files.encoder),
+                part(format!("{name}-decoder.int8.onnx"), files.decoder),
+                part(format!("{name}-tokens.txt"), files.tokens),
+            ],
+        )
+    }
+}
+
 /// One of Parakeet's files, saved in its folder under the same name.
 fn parakeet(name: &str, bytes: u64, sha256: &str) -> Part {
     Part {
@@ -369,7 +457,9 @@ impl RawOpus {
 impl Catalog {
     /// Only the models whose sources are fixed: speech, TranslateGemma and the voices.
     pub(super) fn fixed() -> Self {
-        let mut offers = vec![Offer::speech(), Offer::gemma(), Offer::supertonic()];
+        let mut offers = vec![Offer::speech()];
+        offers.extend(WhisperSize::ALL.map(Offer::whisper));
+        offers.extend([Offer::gemma(), Offer::supertonic()]);
         offers.extend(PiperEntry::all().iter().map(|v| Offer::piper(*v)));
         Self { offers }
     }
@@ -458,12 +548,12 @@ mod tests {
 
     #[test]
     fn model_names_round_trip() {
-        for name in ["speech", "translategemma", "supertonic", "opus-mt-en-fr", "opus-mt-tc-big-fr-en", "piper-es_ES-davefx-medium"] {
+        for name in ["speech", "translategemma", "supertonic", "opus-mt-en-fr", "opus-mt-tc-big-fr-en", "piper-es_ES-davefx-medium", "whisper-turbo", "whisper-large-v3"] {
             assert_eq!(name.parse::<Model>().unwrap().to_string(), name);
         }
         let big: Model = "opus-mt-tc-big-en-fr".parse().unwrap();
         assert!(matches!(big, Model::OpusMt(OpusPair { size: OpusSize::Big, .. })));
-        for bad in ["opus-mt-en", "opus-mt-tc-big-", "whisper", "opus-mt-en-fr-de", "opus-mt-en-f r", "piper-nobody", "voice"] {
+        for bad in ["opus-mt-en", "opus-mt-tc-big-", "whisper", "opus-mt-en-fr-de", "opus-mt-en-f r", "piper-nobody", "voice", "whisper-huge", "whisper-"] {
             assert!(bad.parse::<Model>().is_err(), "{bad}");
         }
     }
@@ -499,7 +589,7 @@ mod tests {
         );
         let catalog = Catalog::with_opus_mt(&json).unwrap();
         let names: Vec<_> =
-            catalog.offers().iter().map(|o| o.model.to_string()).filter(|n| !n.starts_with("piper-")).collect();
+            catalog.offers().iter().map(|o| o.model.to_string()).filter(|n| !n.starts_with("piper-") && !n.starts_with("whisper-")).collect();
         assert_eq!(names, ["speech", "translategemma", "supertonic", "opus-mt-tc-big-en-fr"]);
         let fr = catalog.offers().last().unwrap();
         assert_eq!(fr.bytes, 50);

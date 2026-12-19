@@ -81,6 +81,14 @@ Everything runs offline once models are downloaded.
 `livecap models list | add | remove` takes these names:
 
 - `speech`: Parakeet TDT 0.6B v3 and Silero VAD
+- `whisper-turbo`, `whisper-tiny`, `-base`, `-small`, `-medium`, `-large-v3`:
+  Whisper (int8, from csukuangfj/sherpa-onnx-whisper-* on Hugging Face), each
+  with its own Silero VAD. `livecap run|file --recognizer whisper-turbo`
+  uses one; Whisper is told the spoken language, so it skips Parakeet's
+  earlier-speech workaround. On Windows, turbo finishes a phrase 0.4-1.3 s
+  after it ends, against Parakeet's 0.1-0.5 s (8 threads save about 70 ms;
+  DirectML is no faster). sherpa-onnx stops Whisper at 6 tokens a second,
+  which cut off short speech, so each stream raises it to 20.
 - `translategemma`: 8.4 GB
 - Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
 

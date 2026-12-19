@@ -1,6 +1,7 @@
-//! Speech to text: Silero VAD finds speech, Parakeet turns it into text.
+//! Speech to text: Silero VAD finds speech, and Parakeet or Whisper turns it
+//! into text.
 //!
-//! Parakeet is not a streaming model, so live captions come from two loops:
+//! Neither is a streaming model, so live captions come from two loops:
 //! while someone is speaking, the audio so far is decoded again every so often
 //! to give a [`Partial`]; when the VAD sees the speech end, that segment is
 //! decoded once more to give a [`Final`].
@@ -10,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use sherpa_onnx::{
-    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, SileroVadModelConfig,
-    VadModelConfig, VoiceActivityDetector,
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, OfflineWhisperModelConfig,
+    SileroVadModelConfig, VadModelConfig, VoiceActivityDetector,
 };
 
 use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
 use crate::caption::{Caption, Final, Partial, Span, Text, Utterance};
-use crate::models::SpeechModels;
+use crate::models::{RecognizerFiles, SpeechModels, WhisperSize};
 use crate::translate::Lang;
 
 /// Audio kept from before the VAD fires, so a partial does not miss the first syllable.
@@ -38,11 +39,85 @@ const CONTEXT_GAP: Duration = Duration::from_millis(400);
 const HEARD: [&str; 25] =
     ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"];
 
-/// The languages speech recognition hears, by name.
-pub fn heard_languages() -> Vec<Lang> {
-    let mut langs: Vec<Lang> = HEARD.iter().map(|code| code.parse().expect("a language code")).collect();
-    langs.sort_by_key(Lang::label);
-    langs
+/// The languages Whisper hears, by its codes: ISO 639-1 where there is one,
+/// with `jw` for Javanese (`jv`) and `haw` and `yue` from ISO 639-3.
+const WHISPER_HEARS: [&str; 100] = [
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
+    "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
+    "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
+    "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
+];
+
+/// Which model turns speech into text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Recognizer {
+    /// Parakeet TDT 0.6B v3: 25 European languages, the fastest. It cannot
+    /// be told the language.
+    #[default]
+    Parakeet,
+    /// A Whisper model: about 100 languages, told which one it hears.
+    Whisper(WhisperSize),
+}
+
+impl Recognizer {
+
+    /// The languages it hears, by name.
+    pub fn languages(self) -> Vec<Lang> {
+        let mut langs: Vec<Lang> = match self {
+            Self::Parakeet => HEARD.iter().map(|code| code.parse().expect("a language code")).collect(),
+            Self::Whisper(_) => WHISPER_HEARS.iter().filter_map(|code| whisper_lang(code).parse().ok()).collect(),
+        };
+        langs.sort_by_key(Lang::label);
+        langs
+    }
+
+    /// Whether it hears `lang`.
+    pub fn hears(self, lang: &Lang) -> bool {
+        let code = lang.as_str().split('-').next().unwrap_or_default();
+        match self {
+            Self::Parakeet => HEARD.contains(&code),
+            Self::Whisper(_) => WHISPER_HEARS.contains(&whisper_code(code)),
+        }
+    }
+}
+
+/// `parakeet`, or a Whisper model's name: `whisper-turbo`.
+impl std::fmt::Display for Recognizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parakeet => f.write_str("parakeet"),
+            Self::Whisper(size) => write!(f, "whisper-{}", size.name()),
+        }
+    }
+}
+
+impl std::str::FromStr for Recognizer {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s == "parakeet" {
+            return Ok(Self::Parakeet);
+        }
+        s.strip_prefix("whisper-").and_then(WhisperSize::from_name).map(Self::Whisper).ok_or_else(|| {
+            let sizes = WhisperSize::ALL.map(|s| format!("whisper-{}", s.name())).join(", ");
+            format!("{s:?} is not a recognizer: use parakeet, {sizes}")
+        })
+    }
+}
+
+/// Whisper's code for a language code: `jw` for Javanese, `no` for Bokmål.
+fn whisper_code(code: &str) -> &str {
+    match code {
+        "jv" => "jw",
+        "nb" => "no",
+        other => other,
+    }
+}
+
+/// The language code for one of Whisper's.
+fn whisper_lang(code: &str) -> &str {
+    if code == "jw" { "jv" } else { code }
 }
 
 /// Where ONNX Runtime runs speech recognition.
@@ -115,6 +190,7 @@ impl PhraseLimit {
 
 #[derive(Clone, Debug)]
 pub struct Tuning {
+    pub recognizer: Recognizer,
     pub provider: Provider,
     pub threads: NonZeroU16,
     /// Silence that ends a phrase. Lower means faster finals but more mid-sentence splits.
@@ -131,7 +207,8 @@ impl Tuning {
         use clap::ValueEnum;
         let provider = self.provider.to_possible_value().map(|v| v.get_name().to_owned()).unwrap_or_default();
         format!(
-            "--provider {provider} --threads {} --silence-ms {} --max-phrase-secs {} --partial-ms {}",
+            "--recognizer {} --provider {provider} --threads {} --silence-ms {} --max-phrase-secs {} --partial-ms {}",
+            self.recognizer,
             self.threads,
             self.min_silence.get().as_millis(),
             self.max_speech.get().as_secs_f32(),
@@ -144,6 +221,7 @@ impl Default for Tuning {
     fn default() -> Self {
         let ms = |ms| Positive::from_millis(NonZeroU64::new(ms).expect("defaults are not 0"));
         Self {
+            recognizer: Recognizer::Parakeet,
             provider: Provider::Cpu,
             threads: NonZeroU16::new(4).expect("4 is not 0"),
             min_silence: ms(300),
@@ -167,12 +245,17 @@ pub struct Transcriber {
     /// The speech now in progress, or the next to start.
     utterance: Utterance,
     /// The end of the most recent finals' speech, at most [`CONTEXT`] long.
+    /// Always empty for Whisper, which is told the language instead.
     context: Vec<f32>,
+    /// Which recognizer it is: Parakeet decodes earlier speech ahead of
+    /// each phrase, and Whisper needs its token limit raised.
+    kind: Recognizer,
 }
 
 impl Transcriber {
-    /// Loads the models. Taking [`SpeechModels`] means every file is known to exist.
-    pub fn new(models: &SpeechModels, tuning: &Tuning) -> Result<Self> {
+    /// Loads the models, to hear `spoken`. Taking [`SpeechModels`] means
+    /// every file is known to exist.
+    pub fn new(models: &SpeechModels, tuning: &Tuning, spoken: &Lang) -> Result<Self> {
         let vad_config = VadModelConfig {
             silero_vad: SileroVadModelConfig {
                 model: Some(path(models.vad())),
@@ -190,24 +273,47 @@ impl Transcriber {
         let buffer_secs = tuning.max_speech.get().as_secs_f32() * 4.0;
         let vad = VoiceActivityDetector::create(&vad_config, buffer_secs).context("could not load Silero VAD")?;
 
-        let p = models.parakeet();
         let mut config = OfflineRecognizerConfig::default();
-        config.model_config.transducer = OfflineTransducerModelConfig {
-            encoder: Some(path(p.encoder())),
-            decoder: Some(path(p.decoder())),
-            joiner: Some(path(p.joiner())),
+        let (name, recognizer) = match models.recognizer() {
+            RecognizerFiles::Parakeet(p) => {
+                config.model_config.transducer = OfflineTransducerModelConfig {
+                    encoder: Some(path(p.encoder())),
+                    decoder: Some(path(p.decoder())),
+                    joiner: Some(path(p.joiner())),
+                };
+                config.model_config.tokens = Some(path(p.tokens()));
+                config.model_config.model_type = Some("nemo_transducer".into());
+                ("Parakeet".to_owned(), Recognizer::Parakeet)
+            }
+            RecognizerFiles::Whisper(size, w) => {
+                let code = spoken.as_str().split('-').next().unwrap_or_default();
+                let code = whisper_code(code);
+                if !WHISPER_HEARS.contains(&code) {
+                    anyhow::bail!("Whisper does not hear {spoken}");
+                }
+                config.model_config.whisper = OfflineWhisperModelConfig {
+                    encoder: Some(path(w.encoder())),
+                    decoder: Some(path(w.decoder())),
+                    language: Some(code.to_owned()),
+                    task: Some("transcribe".into()),
+                    // sherpa-onnx's own default.
+                    tail_paddings: -1,
+                    ..Default::default()
+                };
+                config.model_config.tokens = Some(path(w.tokens()));
+                (format!("Whisper {}", size.name()), Recognizer::Whisper(*size))
+            }
         };
-        config.model_config.tokens = Some(path(p.tokens()));
-        config.model_config.model_type = Some("nemo_transducer".into());
         config.model_config.num_threads = i32::from(tuning.threads.get());
         config.model_config.provider = Some(tuning.provider.name().into());
         config.decoding_method = Some("greedy_search".into());
-        let recognizer = OfflineRecognizer::create(&config)
-            .with_context(|| format!("could not load Parakeet with the {} provider", tuning.provider.name()))?;
+        let loaded = OfflineRecognizer::create(&config)
+            .with_context(|| format!("could not load {name} with the {} provider", tuning.provider.name()))?;
 
         Ok(Self {
             vad,
-            recognizer,
+            recognizer: loaded,
+            kind: recognizer,
             pending: Vec::new(),
             pending_start: StreamPos::default(),
             fed: StreamPos::default(),
@@ -292,6 +398,12 @@ impl Transcriber {
     /// returns only the words that start within `samples`.
     fn decode(&self, samples: &[f32]) -> Option<Text> {
         let stream = self.recognizer.create_stream();
+        if let Recognizer::Whisper(_) = self.kind {
+            // sherpa-onnx stops at 6 tokens a second, which cuts off
+            // short or quick speech: 0.4 s gets 2 tokens. 20 still stops
+            // Whisper repeating itself on noise.
+            stream.set_option("max_tokens_per_second", "20");
+        }
         if self.context.is_empty() {
             stream.accept_waveform(MODEL_RATE as i32, samples);
             self.recognizer.decode(&stream);
@@ -321,6 +433,9 @@ impl Transcriber {
 
     /// Keeps the end of a final's speech as context for the next phrases.
     fn remember(&mut self, speech: &[f32]) {
+        if self.kind != Recognizer::Parakeet {
+            return;
+        }
         self.context.extend_from_slice(speech);
         let excess = self.context.len().saturating_sub(samples_in(CONTEXT));
         self.context.drain(..excess);
@@ -348,4 +463,34 @@ fn samples_in(d: Duration) -> usize {
 
 fn path(p: &std::path::Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizers_round_trip() {
+        for name in ["parakeet", "whisper-turbo", "whisper-tiny", "whisper-large-v3"] {
+            assert_eq!(name.parse::<Recognizer>().unwrap().to_string(), name);
+        }
+        for bad in ["whisper", "whisper-huge", "Parakeet"] {
+            assert!(bad.parse::<Recognizer>().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn whisper_hears_every_language_it_lists() {
+        let whisper = Recognizer::Whisper(WhisperSize::Turbo);
+        let langs = whisper.languages();
+        assert_eq!(langs.len(), WHISPER_HEARS.len(), "every code is a language");
+        for lang in &langs {
+            assert!(whisper.hears(lang), "{lang}");
+        }
+        for (code, heard) in [("jv", true), ("nb", true), ("es-MX", true), ("ga", false)] {
+            assert_eq!(whisper.hears(&code.parse().unwrap()), heard, "{code}");
+        }
+        assert!(Recognizer::Parakeet.hears(&"es".parse().unwrap()));
+        assert!(!Recognizer::Parakeet.hears(&"ja".parse().unwrap()));
+    }
 }

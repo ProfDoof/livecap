@@ -1261,7 +1261,7 @@ impl App {
     /// The spoken languages to choose from: those speech recognition hears,
     /// once it is downloaded.
     fn heard_options(&self) -> Vec<Lang> {
-        if self.models.has_speech() { transcribe::heard_languages() } else { Vec::new() }
+        if self.models.has_speech() { transcribe::Recognizer::Parakeet.languages() } else { Vec::new() }
     }
 
     /// The languages the chosen engine can translate the spoken language
