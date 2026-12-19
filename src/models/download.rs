@@ -131,19 +131,27 @@ pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress:
     fs::create_dir_all(&staging).with_context(|| format!("could not create {}", staging.display()))?;
     // Another livecap (the window and `livecap models add`, say) writing the
     // same staging files would spoil both downloads.
-    let lock_path = root.join(".staging").join(format!("{}.lock", offer.model));
-    let lock = File::create(&lock_path).with_context(|| format!("could not create {}", lock_path.display()))?;
+    // The file is left in place: deleting it would let one process lock the
+    // deleted file while another locks a new one. Not truncated, which on
+    // Windows fails while another process holds the lock.
+    let lock_path = lock_path(root, &offer.model.to_string());
+    let lock = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("could not create {}", lock_path.display()))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => bail!("{} is already being downloaded by another livecap", offer.model),
         Err(fs::TryLockError::Error(e)) => return Err(e).context("could not lock the download"),
     }
-    let installed = fetch_and_install(root, &staging, offer, cancel, progress);
-    drop(lock);
-    let _ = fs::remove_file(&lock_path);
-    // And the folder holding staging folders, once nothing else is staged.
-    let _ = staging.parent().map(fs::remove_dir);
-    installed
+    fetch_and_install(root, &staging, offer, cancel, progress)
+}
+
+/// The file an install of `offer_name` holds locked while it runs.
+pub(super) fn lock_path(root: &Path, offer_name: &str) -> PathBuf {
+    root.join(".staging").join(format!("{offer_name}.lock"))
 }
 
 fn fetch_and_install(root: &Path, staging: &Path, offer: &Offer, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
@@ -458,6 +466,21 @@ mod tests {
         drop(file);
         assert_eq!(fs::read(&dest).unwrap(), b"x");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_model_is_downloaded_by_one_process_at_a_time() {
+        let root = std::env::temp_dir().join(format!("livecap-lock-{}", std::process::id()));
+        let offer = super::super::catalog::Catalog::fixed().offers()[0].clone();
+        let path = lock_path(&root, &offer.model.to_string());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Another process holding the lock: as another handle to the file.
+        let other = OpenOptions::new().create(true).write(true).truncate(false).open(&path).unwrap();
+        other.lock().unwrap();
+        let err = install(&root, &offer, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
+        assert!(err.to_string().contains("already being downloaded"), "{err:#}");
+        drop(other);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

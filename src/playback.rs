@@ -18,15 +18,25 @@ use crate::speak::Speech;
 type Queue = Arc<Mutex<Queued>>;
 
 /// Whole phrases, so queuing one only moves it: the audio thread, which takes
-/// the same lock, never waits while a phrase is copied in.
-#[derive(Default)]
+/// the same lock, never waits while a phrase is copied in. Nor does it free
+/// one: a phrase it has finished goes to `heard_phrases`, freed by the next
+/// caller on another thread.
 struct Queued {
     /// The phrase being heard first, so a skip can keep that one whole.
     phrases: VecDeque<Vec<f32>>,
+    /// Phrases heard to the end, waiting to be freed off the audio thread.
+    /// Room is kept for a few, so moving one in does not allocate.
+    heard_phrases: Vec<Vec<f32>>,
     /// How much of the first phrase has been heard.
     heard: usize,
     /// Samples not yet heard, in all phrases.
     left: usize,
+}
+
+impl Default for Queued {
+    fn default() -> Self {
+        Self { phrases: VecDeque::new(), heard_phrases: Vec::with_capacity(HEARD_ROOM), heard: 0, left: 0 }
+    }
 }
 
 impl Queued {
@@ -36,33 +46,52 @@ impl Queued {
         self.heard += 1;
         self.left -= 1;
         if self.heard == phrase.len() {
-            self.phrases.pop_front();
+            let done = self.phrases.pop_front().expect("a phrase is being heard");
+            // Past the room kept, freeing it here beats growing the list.
+            if self.heard_phrases.len() < self.heard_phrases.capacity() {
+                self.heard_phrases.push(done);
+            }
             self.heard = 0;
         }
         Some(sample)
     }
 
-    fn push(&mut self, samples: Vec<f32>) {
+    /// Queues a phrase. Returns the phrases heard since the last call, for
+    /// the caller to free once the lock is released.
+    fn push(&mut self, samples: Vec<f32>) -> Vec<Vec<f32>> {
         if !samples.is_empty() {
             self.left += samples.len();
             self.phrases.push_back(samples);
         }
+        self.take_heard()
     }
 
-    fn skip_waiting(&mut self) -> usize {
-        let dropped = self.phrases.len().saturating_sub(1);
-        self.phrases.truncate(1);
+    /// Drops the phrases not yet begun. Returns how many, and the phrases to
+    /// free once the lock is released.
+    fn skip_waiting(&mut self) -> (usize, Vec<Vec<f32>>) {
+        let mut dropped: Vec<Vec<f32>> = self.phrases.drain(1.min(self.phrases.len())..).collect();
         self.left = self.phrases.front().map_or(0, |p| p.len() - self.heard);
+        let count = dropped.len();
+        dropped.extend(self.take_heard());
+        (count, dropped)
+    }
+
+    /// Drops everything. Returns the phrases to free once the lock is released.
+    fn clear(&mut self) -> Vec<Vec<f32>> {
+        self.heard = 0;
+        self.left = 0;
+        let mut dropped: Vec<Vec<f32>> = self.phrases.drain(..).collect();
+        dropped.extend(self.take_heard());
         dropped
     }
 
-    fn clear(&mut self) {
-        // Freed on the caller's thread, not the audio thread.
-        let _ = std::mem::take(&mut self.phrases);
-        self.heard = 0;
-        self.left = 0;
+    fn take_heard(&mut self) -> Vec<Vec<f32>> {
+        std::mem::replace(&mut self.heard_phrases, Vec::with_capacity(HEARD_ROOM))
     }
 }
+
+/// Finished phrases the audio thread can set aside without allocating.
+const HEARD_ROOM: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -76,9 +105,11 @@ mod tests {
         queued.push(Vec::new());
         queued.push(vec![3.0; 2]);
         assert_eq!(queued.pop(), Some(1.0));
-        assert_eq!(queued.skip_waiting(), 2);
+        assert_eq!(queued.skip_waiting().0, 2);
         assert_eq!(Vec::from_iter(std::iter::from_fn(|| queued.pop())), [1.0; 3]);
-        assert_eq!(queued.skip_waiting(), 0);
+        // The finished phrase was set aside for the caller to free.
+        let (skipped, freed) = queued.skip_waiting();
+        assert_eq!((skipped, freed), (0, vec![vec![1.0; 4]]));
         // Nothing playing: the next phrase is whole.
         queued.push(vec![4.0; 2]);
         assert_eq!(queued.left, 2);
@@ -86,7 +117,7 @@ mod tests {
         queued.push(vec![5.0; 3]);
         assert_eq!(queued.pop(), Some(4.0));
         assert_eq!(queued.left, 4);
-        queued.clear();
+        assert_eq!(queued.clear(), [vec![4.0; 2], vec![5.0; 3]]);
         assert_eq!((queued.pop(), queued.left), (None, 0));
     }
 }
@@ -133,7 +164,9 @@ impl Output {
                 .context("could not resample speech for the output device")?
                 .resample(speech.samples(), true)
         };
-        self.queue.lock().unwrap().push(samples);
+        // Freed after the lock is released.
+        let heard = self.queue.lock().unwrap().push(samples);
+        drop(heard);
         Ok(())
     }
 
@@ -145,13 +178,15 @@ impl Output {
     /// Drops the phrases not yet begun, keeping the rest of the one being
     /// heard, so nobody hears half a word. Returns how many were dropped.
     pub fn skip_waiting(&self) -> usize {
-        self.queue.lock().unwrap().skip_waiting()
+        let (skipped, freed) = self.queue.lock().unwrap().skip_waiting();
+        drop(freed);
+        skipped
     }
 
     /// Drops everything not yet heard, even the rest of the phrase being heard.
     pub fn clear(&self) {
         // Taken out under the lock, freed after it.
-        let old = std::mem::take(&mut *self.queue.lock().unwrap());
+        let old = self.queue.lock().unwrap().clear();
         drop(old);
     }
 

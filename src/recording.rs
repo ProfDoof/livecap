@@ -24,13 +24,23 @@ use crate::translate::{Lang, Translation};
 /// The local time's offset from UTC, read at startup.
 static LOCAL_OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
 
-/// Reads the local time's offset from UTC, for naming recordings. Call it
-/// before starting any thread: on macOS and Linux the `time` crate will not
-/// read it once there are several, and recordings would be named in UTC.
+/// Reads the local time's offset from UTC, for naming recordings where the
+/// time cannot be read later. Call it before starting any thread: on macOS
+/// and Linux the `time` crate will not read the offset once there are
+/// several (Windows has no such limit).
 pub fn note_local_offset() {
     if let Ok(offset) = time::UtcOffset::current_local_offset() {
         let _ = LOCAL_OFFSET.set(offset);
     }
+}
+
+/// The local time now. Where the `time` crate can read the offset (always on
+/// Windows), it follows daylight saving and time zone changes in a session
+/// that runs for days; elsewhere it uses the offset read at startup.
+fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| {
+        time::OffsetDateTime::now_utc().to_offset(*LOCAL_OFFSET.get().unwrap_or(&time::UtcOffset::UTC))
+    })
 }
 
 /// How much audio is kept.
@@ -111,7 +121,7 @@ impl Recent {
     }
 
     /// Writes the kept audio and captions into `dir`, named by the local
-    /// time (as of [`note_local_offset`]), and returns the WAV file's path.
+    /// time, and returns the WAV file's path.
     pub fn save(&self, dir: &Path) -> Result<PathBuf> {
         let (samples, start, text) = {
             let kept = self.kept.lock().unwrap();
@@ -122,7 +132,7 @@ impl Recent {
             (samples, kept.start(), self.describe(&kept))
         };
         fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
-        let now = time::OffsetDateTime::now_utc().to_offset(*LOCAL_OFFSET.get().unwrap_or(&time::UtcOffset::UTC));
+        let now = local_now();
         let stamp = now.format(time::macros::format_description!("[year]-[month]-[day]_[hour]-[minute]-[second]"))?;
         let when = now.format(time::macros::format_description!(
             "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]"

@@ -17,9 +17,10 @@
 # - CMAKE_TOOLCHAIN_FILE: builds every C++ library with the static C runtime,
 #   as CTranslate2 requires (see tools\windows-static-crt.cmake).
 # - VULKAN_SDK and nuget.exe: llama.cpp's Vulkan backend, and the MKL download.
-# - The prebuilt sherpa-onnx archive: put into the build's cache only once
-#   its SHA-256 matches tools\sherpa-onnx-archives.txt, so sherpa-onnx's
-#   build script never downloads one unchecked.
+# - The prebuilt sherpa-onnx archive: checked against
+#   tools\sherpa-onnx-archives.txt and put in .sherpa-onnx\, where
+#   .cargo\config.toml points sherpa-onnx's build script (see
+#   tools\sherpa-onnx-archives.sh, which does the same on macOS).
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Split-Path -Parent $PSScriptRoot)).Path
@@ -55,19 +56,33 @@ if (-not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
 
 # The prebuilt sherpa-onnx archive, checked (see tools\sherpa-onnx-archives.sh).
 $line = Get-Content "$repo\tools\sherpa-onnx-archives.txt" | Where-Object { $_ -notmatch '^#' -and $_ -match 'win-x64-shared-MT-Release-lib' }
+if (-not $line) { throw 'tools\sherpa-onnx-archives.txt has no win-x64 archive' }
 $sha, $name = -split $line
 $version = ($name -replace '^sherpa-onnx-v', '') -replace '-.*$', ''
-$cache = Join-Path $env:CARGO_TARGET_DIR 'sherpa-onnx-prebuilt'
-New-Item -ItemType Directory -Force $cache | Out-Null
-$archive = Join-Path $cache $name
-if (-not (Test-Path $archive)) {
+function Get-Sha256($path) { (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower() }
+$checked = Join-Path $repo '.sherpa-onnx'
+New-Item -ItemType Directory -Force $checked | Out-Null
+$archive = Join-Path $checked $name
+if (-not (Test-Path $archive) -or (Get-Sha256 $archive) -ne $sha) {
+    Remove-Item -Force $archive -ErrorAction SilentlyContinue
     Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$version/$name" -OutFile "$archive.part"
+    $got = Get-Sha256 "$archive.part"
+    if ($got -ne $sha) {
+        Remove-Item -Force "$archive.part"
+        throw "$name has SHA-256 $got, expected $sha; not used"
+    }
     Move-Item -Force "$archive.part" $archive
 }
-$got = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
-if ($got -ne $sha) {
-    Remove-Item -Recurse -Force $archive, (Join-Path $cache ($name -replace '\.tar\.bz2$', '')) -ErrorAction SilentlyContinue
-    throw "$name has SHA-256 $got, expected $sha; deleted it"
+# The build script uses its cache first: delete what this check did not put there.
+$cache = Join-Path $env:CARGO_TARGET_DIR 'sherpa-onnx-prebuilt'
+$cached = Join-Path $cache $name
+$unpacked = Join-Path $cache ($name -replace '\.tar\.bz2$', '')
+if ((Test-Path $cached) -and (Get-Sha256 $cached) -ne $sha) {
+    Write-Host "Deleting the build's cached $name, which does not match"
+    Remove-Item -Recurse -Force $cached, $unpacked -ErrorAction SilentlyContinue
+} elseif (-not (Test-Path $cached) -and (Test-Path $unpacked)) {
+    Write-Host 'Deleting libraries the build unpacked from an archive no longer there to check'
+    Remove-Item -Recurse -Force $unpacked
 }
 
 $env:CMAKE_GENERATOR = 'Ninja'

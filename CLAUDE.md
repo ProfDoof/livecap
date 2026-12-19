@@ -64,10 +64,14 @@ Everything runs offline once models are downloaded.
     thread per translator. Opus-MT is still as fast as on the Mac (big: 50–130 ms).
 - **The prebuilt sherpa-onnx libraries are pinned by SHA-256** in
   `tools/sherpa-onnx-archives.txt`. `tools/sherpa-onnx-archives.sh` (and, on
-  Windows, `tools\windows-env.ps1`) puts the archive into the build's
-  `sherpa-onnx-prebuilt` cache only once it matches; sherpa-onnx-sys's build
-  script would otherwise download it from a GitHub release with no check,
-  and it ships in the installers. Update the file with sherpa-onnx.
+  Windows, `tools\windows-env.ps1`) puts the archive in `.sherpa-onnx/` only
+  once it matches, and deletes from the build's `sherpa-onnx-prebuilt` cache
+  anything it cannot check. `.cargo/config.toml` sets
+  `SHERPA_ONNX_ARCHIVE_DIR` to that folder, so sherpa-onnx-sys's build script
+  takes the archive from there instead of a GitHub release, and a build that
+  skipped the check fails ("SHERPA_ONNX_ARCHIVE_DIR does not contain expected
+  archive"). The libraries ship in the installers. Update the file with
+  sherpa-onnx.
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
   SentencePiece bundle different protobuf versions, which clash when both are
   static. build.rs adds an `@executable_path` rpath for the dylibs.
@@ -118,7 +122,9 @@ while speech recognition is not installed.
   (`uv lock --script tools/publish_opus_mt.py` after changing them), and the
   workflow runs it with `--locked`. Its upload is a job of its own, the only
   one with `HF_TOKEN`, installing nothing but `tools/publish_opus_mt-upload.txt`
-  (huggingface_hub, by hash; the file says how to rewrite it).
+  (huggingface_hub, by hash; the file says how to rewrite it), and runs only
+  from main. Calls to the Hub wait and retry on 429: anonymous requests are
+  rate limited by IP address.
 - When Helsinki-NLP updates models: `check <repo>` lists those new or changed
   since they were published, `convert --changed <repo>` converts only those,
   and `upload` merges them into the published catalog. `catalog.json` records

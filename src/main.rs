@@ -832,6 +832,8 @@ fn tail(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
     if count <= max_chars {
         s.to_owned()
+    } else if max_chars == 0 {
+        String::new()
     } else {
         let skip = count - (max_chars - 1);
         format!("…{}", s.chars().skip(skip).collect::<String>())
@@ -841,6 +843,14 @@ fn tail(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tails_fit_any_width() {
+        assert_eq!(tail("hello", 10), "hello");
+        assert_eq!(tail("hello", 3), "…lo");
+        assert_eq!(tail("hello", 1), "…");
+        assert_eq!(tail("hello", 0), "");
+    }
 
     /// The replay command a recording saves sets `livecap file` up as the
     /// session was.

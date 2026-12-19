@@ -67,6 +67,8 @@ from huggingface_hub import HfApi, hf_hub_download, scan_cache_dir
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError, RepositoryNotFoundError, RevisionNotFoundError
 
 OUT = Path(__file__).resolve().parent.parent / "target" / "opus-mt-ct2"
+# convert's exit status when some models failed and the rest were converted.
+FAILED_CONVERSIONS = 3
 FILES = ["model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm"]
 # The files of a Helsinki-NLP repo that a conversion reads; a change to any
 # other (the model card, TensorFlow weights) leaves the conversion as it was.
@@ -189,9 +191,19 @@ def convert_one(size: str, a: str, b: str, sha: str) -> str:
     staging.parent.mkdir(parents=True, exist_ok=True)
     repo = f"Helsinki-NLP/{name}"
     try:
-        ctranslate2.converters.TransformersConverter(
-            repo, copy_files=["source.spm", "target.spm"], revision=sha
-        ).convert(str(staging), quantization="int8", force=True)
+        # Downloading the checkpoint can be rate limited too (429), and the
+        # error reaches here wrapped by transformers, so only its text says so.
+        for wait in (60, 120, 240, 300, None):
+            try:
+                ctranslate2.converters.TransformersConverter(
+                    repo, copy_files=["source.spm", "target.spm"], revision=sha
+                ).convert(str(staging), quantization="int8", force=True)
+                break
+            except Exception as e:
+                if wait is None or "429" not in str(e):
+                    raise
+                print(f"{name}: the Hub is rate limiting; trying again in {wait} s", file=sys.stderr, flush=True)
+                time.sleep(wait)
         if not steerable(staging / "shared_vocabulary.json", b):
             skipped.parent.mkdir(parents=True, exist_ok=True)
             skipped.write_text(sha + "\n")
@@ -335,7 +347,7 @@ def report(steps) -> None:
                 f.write("```\n" + "\n".join(lines) + "\n```\n")
 
 
-def convert(args) -> None:
+def convert(args) -> int | None:
     if args.changed:
         steps = plan(args.changed)
         # Shown here too, so a run that converts need not ask the Hub twice.
@@ -359,9 +371,20 @@ def convert(args) -> None:
     sizes, froms, tos = zip(*pairs)
     # Processes, not threads: PyTorch's model loading sets process-wide state
     # (the "meta" default device), so conversions in threads break each other.
+    failed = []
     with cf.ProcessPoolExecutor(args.jobs) as pool:
         for i, line in enumerate(pool.map(convert_one, sizes, froms, tos, pairs.values()), 1):
             print(f"[{i}/{len(pairs)}] {line}", flush=True)
+            if line.startswith("FAIL"):
+                failed.append(line)
+    if failed:
+        # The models that did convert are kept, to be uploaded; the run still
+        # fails, so nobody takes it for complete.
+        print(f"{len(failed)} of {len(pairs)} models failed to convert", file=sys.stderr)
+        if out := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(out, "a") as f:
+                f.write(f"### {len(failed)} failed to convert\n\n```\n" + "\n".join(failed) + "\n```\n")
+        return FAILED_CONVERSIONS
 
 
 def sha256(path: Path) -> str:
@@ -465,7 +488,7 @@ def main() -> None:
     u.add_argument("repo", help="such as yourname/livecap-opus-mt-ct2")
     u.set_defaults(run=upload)
     args = p.parse_args()
-    args.run(args)
+    return args.run(args)
 
 
 if __name__ == "__main__":

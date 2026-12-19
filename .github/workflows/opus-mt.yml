@@ -6,7 +6,9 @@
 #   published, on the run's page, and changes nothing.
 # - With "Convert and upload": converts only those, and merges them into
 #   huggingface.co/ProfDoof101/livecap-opus-mt-ct2. Needs the repository
-#   secret HF_TOKEN, a Hugging Face token that can write to it.
+#   secret HF_TOKEN, a Hugging Face token that can write to it. Only from
+#   main. Models that convert are uploaded even if others fail, and the run
+#   then fails; with nothing new, changed or to record, nothing is uploaded.
 name: Opus-MT models
 
 on:
@@ -30,7 +32,18 @@ jobs:
   rebuild:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    outputs:
+      # Whether there is anything to upload: converted models or commits to record.
+      changed: ${{ steps.convert.outputs.changed }}
     steps:
+      # The upload job holds HF_TOKEN and runs the checked-out script, so only
+      # main's, which has been reviewed, may publish.
+      - name: Uploads only from main
+        if: inputs.upload && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Convert and upload runs only from main; this run is from $GITHUB_REF"
+          exit 1
+
       # This is a SHA-256 repository, which actions/checkout cannot fetch yet,
       # so plain git does it.
       # The ref goes through the environment, not into the script's text.
@@ -58,14 +71,25 @@ jobs:
         if: ${{ !inputs.upload }}
         run: uv run --locked tools/publish_opus_mt.py check "$HF_REPO"
 
+      # The conversions that worked are uploaded even when others failed; the
+      # last step then fails the run, so it is not taken for complete.
       - name: List and convert new and changed models
+        id: convert
         if: inputs.upload
-        run: uv run --locked tools/publish_opus_mt.py convert --changed "$HF_REPO" --jobs 2
+        run: |
+          status=0
+          uv run --locked tools/publish_opus_mt.py convert --changed "$HF_REPO" --jobs 2 || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if [ -n "$(find target/opus-mt-ct2 -mindepth 1 -print -quit 2>/dev/null)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing to upload."
+          fi
 
       # Markers in hidden folders (.sources, .skipped) say which source
       # commit each model came from; the upload writes them into the catalog.
       - name: Keep the converted models for the upload job
-        if: inputs.upload
+        if: steps.convert.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: opus-mt-ct2
@@ -74,13 +98,21 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Fail if a conversion failed
+        if: inputs.upload && steps.convert.outputs.status != '0'
+        run: |
+          echo "::error::Converting failed (exit status ${{ steps.convert.outputs.status }}); see the Convert step and the run's summary"
+          exit 1
+
   # The token is only ever in this job, which runs nothing but the upload,
   # with huggingface_hub and its dependencies pinned by hash: none of the
   # converter's packages (PyTorch, transformers, CTranslate2), and no
   # checkpoint from Helsinki-NLP, run beside it.
   upload:
     needs: rebuild
-    if: inputs.upload
+    # Also when the rebuild job failed because some conversions did, so the
+    # ones that worked are published.
+    if: ${{ !cancelled() && inputs.upload && github.ref == 'refs/heads/main' && needs.rebuild.outputs.changed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
