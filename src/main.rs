@@ -970,5 +970,7 @@ mod tests {
         for bad in ["0.5", "0", "soon"] {
             assert_eq!(refused(&format!("file x.wav --max-phrase-secs {bad}")), clap::error::ErrorKind::ValueValidation, "{bad}");
         }
+        // clap reads a negative number as a flag, so it never reaches the check.
+        assert_eq!(refused("file x.wav --max-phrase-secs -1"), clap::error::ErrorKind::UnknownArgument);
     }
 }
