@@ -11,7 +11,7 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, never, select, 
 use crate::audio::Conditioner;
 use crate::capture::{self, DeviceStream, Source};
 use crate::caption::Caption;
-use crate::models::{ModelStore, OpusSize, WhisperSize};
+use crate::models::{ModelStore, OpusSize};
 use crate::recording::Recent;
 use crate::transcribe::{Recognizer, Transcriber, Tuning};
 use crate::translate::{self, Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
@@ -111,13 +111,14 @@ struct Prepared {
 
 fn prepare(store: &ModelStore, translate: &TranslateSettings, tuning: &Tuning) -> Result<Prepared> {
     let spoken = translate.languages.from();
-    tuning.recognizer.check(spoken)?;
+    let installed: Vec<Recognizer> = Recognizer::all().filter(|r| store.is_installed(&r.model())).collect();
+    tuning.recognizer.check(spoken, &installed)?;
     let speech = match tuning.recognizer {
         Recognizer::Parakeet => match store.speech() {
             Ok(speech) => speech,
             // Parakeet is the default: point at a Whisper model if one is there.
-            Err(e) => match WhisperSize::ALL.into_iter().find(|&size| store.whisper(size).is_ok()) {
-                Some(size) => bail!("{e:#}\nOr use the Whisper model that is installed: --recognizer {}", Recognizer::Whisper(size)),
+            Err(e) => match installed.iter().find(|r| matches!(r, Recognizer::Whisper(_))) {
+                Some(whisper) => bail!("{e:#}\nOr use the Whisper model that is installed: --recognizer {whisper}"),
                 None => return Err(e),
             },
         },

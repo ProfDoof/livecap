@@ -16,7 +16,8 @@ pub type More<'a> = Option<&'a str>;
 
 /// One language from `options`, as radio buttons, the chosen one first. A
 /// choice not among the options (its model since deleted, say) is still
-/// shown, marked as such. `label` names the drop-down for screen readers.
+/// shown, marked with `absent`, such as "not downloaded". `label` names the
+/// drop-down for screen readers.
 /// Returns the search, as typed, when the `more` link was clicked.
 pub fn one(
     ui: &mut egui::Ui,
@@ -24,6 +25,7 @@ pub fn one(
     label: &egui::Response,
     chosen: &mut Option<Lang>,
     options: &[Lang],
+    absent: &str,
     more: More<'_>,
 ) -> Option<String> {
     let current = chosen.clone();
@@ -39,7 +41,7 @@ pub fn one(
         }
         for lang in shown.iter().filter(|l| l.matches(query)) {
             let on = current.as_ref() == Some(lang);
-            if ui.radio(on, label_text(lang, options)).clicked() {
+            if ui.radio(on, label_text(lang, options, absent)).clicked() {
                 *chosen = Some(lang.clone());
                 ui.close();
             }
@@ -75,7 +77,7 @@ pub fn many(
         }
         for lang in before.iter().filter(|l| l.matches(query)) {
             let mut on = true;
-            if ui.checkbox(&mut on, label_text(lang, options)).changed() {
+            if ui.checkbox(&mut on, label_text(lang, options, "not downloaded")).changed() {
                 picked.retain(|l| l != lang);
             }
         }
@@ -170,10 +172,10 @@ fn expandable(ui: &egui::Ui, button: &egui::Response) {
 }
 
 /// A language's label, noting when it is not among the options.
-fn label_text(lang: &Lang, options: &[Lang]) -> RichText {
+fn label_text(lang: &Lang, options: &[Lang], absent: &str) -> RichText {
     if options.contains(lang) {
         RichText::new(lang.label())
     } else {
-        RichText::new(format!("{} (not downloaded)", lang.label())).weak()
+        RichText::new(format!("{} ({absent})", lang.label())).weak()
     }
 }

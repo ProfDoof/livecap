@@ -107,16 +107,30 @@ impl Recognizer {
         langs
     }
 
-    /// Whether it hears `spoken`, checked before loading anything.
-    pub fn check(self, spoken: &Lang) -> Result<()> {
+    /// Whether it hears `spoken`, checked before loading anything. The error
+    /// suggests one of the `installed` recognizers that does, or else one to
+    /// download.
+    pub fn check(self, spoken: &Lang, installed: &[Self]) -> Result<()> {
         if !self.hears(spoken) {
-            let other = match Self::all().find(|r| r.hears(spoken)) {
-                Some(r) => format!(", or {} (--recognizer {r})", r.title()),
+            let other = match Self::suggestion(spoken, installed) {
+                Some(Suggestion::Installed(r)) => format!(", or {} (--recognizer {r})", r.title()),
+                Some(Suggestion::Download(r)) => {
+                    format!(", or {} (`livecap models add {}`, then --recognizer {r})", r.title(), r.model())
+                }
                 None => String::new(),
             };
             anyhow::bail!("{} does not hear {}: choose another spoken language{other}", self.title(), spoken.label());
         }
         Ok(())
+    }
+
+    /// A recognizer that hears `spoken`: one of the `installed`, if any does,
+    /// otherwise the first that would.
+    pub fn suggestion(spoken: &Lang, installed: &[Self]) -> Option<Suggestion> {
+        match installed.iter().copied().find(|r| r.hears(spoken)) {
+            Some(r) => Some(Suggestion::Installed(r)),
+            None => Self::all().find(|r| r.hears(spoken)).map(Suggestion::Download),
+        }
     }
 
     /// Whether it hears `lang`.
@@ -126,6 +140,15 @@ impl Recognizer {
             Self::Whisper(size) => whisper_language(size, lang).is_some(),
         }
     }
+}
+
+/// A recognizer to use instead, for a language another does not hear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suggestion {
+    /// Downloaded already.
+    Installed(Recognizer),
+    /// Not downloaded.
+    Download(Recognizer),
 }
 
 /// `parakeet`, or a Whisper model's name: `whisper-turbo`.
@@ -190,12 +213,34 @@ fn whisper_language(size: WhisperSize, lang: &Lang) -> Option<&'static str> {
     whisper_codes(size).iter().copied().find(|&c| c == code)
 }
 
-/// `samples` in as few equal pieces as fit Whisper's window, so that no
-/// piece is a sliver it would make words up for.
-fn whisper_pieces(samples: &[f32]) -> impl Iterator<Item = &[f32]> {
-    let window = samples_in(WHISPER_WINDOW);
-    let pieces = samples.len().div_ceil(window).max(1);
-    samples.chunks(samples.len().div_ceil(pieces).max(1))
+/// How far a cut between Whisper pieces may move to find a pause.
+const CUT_SLACK: Duration = Duration::from_secs(1);
+/// The stretch whose loudness is measured when looking for a pause.
+const CUT_FRAME: Duration = Duration::from_millis(100);
+
+/// `samples` in as few pieces as fit Whisper's window, about equal so that
+/// no piece is a sliver it would make words up for. Each cut moves to the
+/// quietest moment within [`CUT_SLACK`] of where equal pieces would cut, so
+/// it falls between words where it can.
+fn whisper_pieces(samples: &[f32]) -> Vec<&[f32]> {
+    let (window, slack, frame) = (samples_in(WHISPER_WINDOW), samples_in(CUT_SLACK), samples_in(CUT_FRAME));
+    // Room for every cut to move by the slack and still fit the window.
+    let pieces = samples.len().div_ceil(window - 2 * slack).max(1);
+    let mut out = Vec::with_capacity(pieces);
+    let mut start = 0;
+    for k in 1..pieces {
+        let even = samples.len() * k / pieces;
+        let (from, to) = (even.saturating_sub(slack).max(start + 1), (even + slack).min(samples.len() - 1));
+        let loudness = |at: usize| -> f32 {
+            let around = &samples[at.saturating_sub(frame / 2)..(at + frame / 2).min(samples.len())];
+            around.iter().map(|s| s * s).sum::<f32>() / around.len().max(1) as f32
+        };
+        let cut = (from..=to).step_by((frame / 4).max(1)).min_by(|&a, &b| loudness(a).total_cmp(&loudness(b))).unwrap_or(even);
+        out.push(&samples[start..cut]);
+        start = cut;
+    }
+    out.push(&samples[start..]);
+    out
 }
 
 /// The language code for one of Whisper's.
@@ -369,7 +414,7 @@ impl Transcriber {
                 ("Parakeet".to_owned(), Recognizer::Parakeet)
             }
             RecognizerFiles::Whisper(size, w) => {
-                Recognizer::Whisper(*size).check(spoken)?;
+                Recognizer::Whisper(*size).check(spoken, &[])?;
                 let language = whisper_language(*size, spoken).expect("checked that Whisper hears it");
                 config.model_config.whisper = OfflineWhisperModelConfig {
                     encoder: Some(path(w.encoder())),
@@ -480,6 +525,7 @@ impl Transcriber {
     fn decode(&self, samples: &[f32]) -> Option<Text> {
         if let Recognizer::Whisper(_) = self.kind {
             let texts: Vec<String> = whisper_pieces(samples)
+                .into_iter()
                 .filter_map(|piece| {
                     let stream = self.recognizer.create_stream();
                     stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
@@ -592,26 +638,39 @@ mod tests {
             assert_eq!(whisper.languages().contains(&yue), knows, "{size:?}");
             assert_eq!(whisper.languages().len(), if knows { 100 } else { 99 }, "{size:?}");
         }
-        // The error says which recognizer would hear it.
-        let error = Recognizer::Whisper(WhisperSize::Small).check(&yue).unwrap_err().to_string();
-        assert!(error.contains("Whisper turbo (--recognizer whisper-turbo)"), "{error}");
-        let error = Recognizer::Parakeet.check(&"ja".parse().unwrap()).unwrap_err().to_string();
+        // The error suggests an installed recognizer that hears it, or else
+        // one to download.
+        let large = Recognizer::Whisper(WhisperSize::LargeV3);
+        let error = Recognizer::Whisper(WhisperSize::Small).check(&yue, &[large]).unwrap_err().to_string();
+        assert!(error.contains("Whisper large-v3 (--recognizer whisper-large-v3)"), "{error}");
+        let error = Recognizer::Whisper(WhisperSize::Small).check(&yue, &[]).unwrap_err().to_string();
+        assert!(error.contains("Whisper turbo (`livecap models add whisper-turbo`, then --recognizer whisper-turbo)"), "{error}");
+        let ja = "ja".parse().unwrap();
+        let error = Recognizer::Parakeet.check(&ja, &[Recognizer::Parakeet]).unwrap_err().to_string();
         assert!(error.starts_with("Parakeet does not hear Japanese"), "{error}");
+        assert_eq!(Recognizer::suggestion(&ja, &[Recognizer::Parakeet, large]), Some(Suggestion::Installed(large)));
     }
 
     #[test]
-    fn long_phrases_go_to_whisper_in_equal_pieces() {
-        let window = samples_in(WHISPER_WINDOW);
-        for len in [0, 1, window, window + 1, 3 * window - 5, 70 * MODEL_RATE as usize] {
-            let samples = vec![0.0; len];
-            let pieces: Vec<_> = whisper_pieces(&samples).collect();
+    fn long_phrases_go_to_whisper_in_pieces_cut_at_pauses() {
+        let (window, slack) = (samples_in(WHISPER_WINDOW), samples_in(CUT_SLACK));
+        for len in [0, 1, window - 2 * slack, window, window + 1, 3 * window - 5, 70 * MODEL_RATE as usize] {
+            // Steady sound: the cuts stay near where equal pieces would cut.
+            let samples = vec![0.5; len];
+            let pieces = whisper_pieces(&samples);
             assert_eq!(pieces.iter().map(|p| p.len()).sum::<usize>(), len, "{len}");
             assert!(pieces.iter().all(|p| p.len() <= window), "{len}");
-            assert_eq!(pieces.len(), len.div_ceil(window), "{len}");
-            // No sliver: the pieces differ by at most one window's share.
-            if let (Some(first), Some(last)) = (pieces.first(), pieces.last()) {
-                assert!(first.len() - last.len() <= pieces.len(), "{len}");
-            }
+            assert_eq!(pieces.len(), len.div_ceil(window - 2 * slack).max(1), "{len}");
+            // No sliver.
+            assert!(pieces.len() == 1 || pieces.iter().all(|p| p.len() > window / 3), "{len}");
         }
+        // Speech with a pause 0.6 s after the middle: the cut falls in it.
+        let len = 40 * MODEL_RATE as usize;
+        let pause = len / 2 + samples_in(Duration::from_millis(600));
+        let mut samples = vec![0.5; len];
+        samples[pause - 800..pause + 800].fill(0.0);
+        let pieces = whisper_pieces(&samples);
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces[0].len().abs_diff(pause) < 400, "cut at {}, pause at {pause}", pieces[0].len());
     }
 }
