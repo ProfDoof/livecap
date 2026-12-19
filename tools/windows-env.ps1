@@ -17,6 +17,9 @@
 # - CMAKE_TOOLCHAIN_FILE: builds every C++ library with the static C runtime,
 #   as CTranslate2 requires (see tools\windows-static-crt.cmake).
 # - VULKAN_SDK and nuget.exe: llama.cpp's Vulkan backend, and the MKL download.
+# - The prebuilt sherpa-onnx archive: put into the build's cache only once
+#   its SHA-256 matches tools\sherpa-onnx-archives.txt, so sherpa-onnx's
+#   build script never downloads one unchecked.
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Split-Path -Parent $PSScriptRoot)).Path
@@ -48,6 +51,23 @@ if (-not (Get-Command nuget.exe -ErrorAction SilentlyContinue)) {
     $nuget = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Microsoft.NuGet_*\nuget.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $nuget) { throw 'nuget.exe was not found; install it with: winget install Microsoft.NuGet' }
     $env:PATH = "$($nuget.DirectoryName);$env:PATH"
+}
+
+# The prebuilt sherpa-onnx archive, checked (see tools\sherpa-onnx-archives.sh).
+$line = Get-Content "$repo\tools\sherpa-onnx-archives.txt" | Where-Object { $_ -notmatch '^#' -and $_ -match 'win-x64-shared-MT-Release-lib' }
+$sha, $name = -split $line
+$version = ($name -replace '^sherpa-onnx-v', '') -replace '-.*$', ''
+$cache = Join-Path $env:CARGO_TARGET_DIR 'sherpa-onnx-prebuilt'
+New-Item -ItemType Directory -Force $cache | Out-Null
+$archive = Join-Path $cache $name
+if (-not (Test-Path $archive)) {
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$version/$name" -OutFile "$archive.part"
+    Move-Item -Force "$archive.part" $archive
+}
+$got = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+if ($got -ne $sha) {
+    Remove-Item -Recurse -Force $archive, (Join-Path $cache ($name -replace '\.tar\.bz2$', '')) -ErrorAction SilentlyContinue
+    throw "$name has SHA-256 $got, expected $sha; deleted it"
 }
 
 $env:CMAKE_GENERATOR = 'Ninja'

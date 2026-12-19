@@ -43,7 +43,8 @@ jobs:
           git fetch --quiet --depth 1 origin "$GITHUB_REF"
           git checkout --quiet FETCH_HEAD
 
-      - uses: astral-sh/setup-uv@v7
+      # Pinned to a commit, with the tag it was read from.
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
           # The script names its own dependencies (PEP 723), so the cache
           # follows it rather than a requirements file.

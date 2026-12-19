@@ -51,7 +51,11 @@ jobs:
           git fetch --quiet --depth 1 origin "$GITHUB_REF"
           git checkout --quiet FETCH_HEAD
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Actions are pinned to commits, with the tag they were read from: a
+      # moved tag would otherwise run new code in the jobs that make installers.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
 
       # No build cache: a restored one keeps the record that sherpa-onnx's
       # build script ran, but not the library it copied next to the binary,
@@ -60,12 +64,12 @@ jobs:
       # llama.cpp's Vulkan backend, used by TranslateGemma on Windows.
       - name: Install the Vulkan SDK
         if: runner.os == 'Windows'
-        uses: jakoch/install-vulkan-sdk-action@v1
+        uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
         with:
           cache: true
 
       - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
+        run: cargo install cargo-packager --version 0.11.8 --locked
 
       # Build scripts download prebuilt libraries (sherpa-onnx; on Windows,
       # MKL from nuget.org, over 1 GB, whose connection sometimes drops), so
@@ -74,6 +78,9 @@ jobs:
       - name: Build the installer
         if: runner.os != 'Windows'
         run: |
+          # The prebuilt sherpa-onnx libraries, checked before the build
+          # script can download them unchecked (Windows: windows-env.ps1).
+          tools/sherpa-onnx-archives.sh
           for try in 1 2 3; do
             cargo build --release && break
             [ "$try" = 3 ] && exit 1
@@ -98,7 +105,7 @@ jobs:
           }
           cargo packager --release --formats ${{ matrix.format }}
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: livecap-${{ runner.os }}
           path: ${{ matrix.installer }}
@@ -111,11 +118,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: installers
           merge-multiple: true
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: installers/*
           generate_release_notes: true

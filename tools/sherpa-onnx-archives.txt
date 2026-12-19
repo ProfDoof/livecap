@@ -1,0 +1,8 @@
+# The prebuilt sherpa-onnx libraries (with ONNX Runtime) that sherpa-onnx-sys
+# links and the installers ship, by SHA-256. tools/sherpa-onnx-archives.sh
+# (macOS, the installers workflow) and tools/windows-env.ps1 put each into
+# the build's sherpa-onnx-prebuilt cache only once it matches, so the build
+# script never downloads one unchecked. Read from GitHub's digests of the
+# v2.0.4 release assets; change with the sherpa-onnx version in Cargo.lock.
+9a4eed2cc5315d1de1edd5bba8c826605f1c2e319410c50c900f1b5df172751c  sherpa-onnx-v2.0.4-osx-arm64-shared-lib.tar.bz2
+895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050  sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2

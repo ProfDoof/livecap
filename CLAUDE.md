@@ -32,9 +32,9 @@ Everything runs offline once models are downloaded.
 
 ## Building
 
-- **macOS:** `cargo build --release`. build.rs compiles the Swift files in
-  `swift/` (Apple Translation; in the GUI layer, also window and menu bar
-  helpers).
+- **macOS:** `tools/sherpa-onnx-archives.sh`, then `cargo build --release`.
+  build.rs compiles the Swift files in `swift/` (Apple Translation; in the
+  GUI layer, also window and menu bar helpers).
 - **Windows:** run `tools\windows-env.ps1` in PowerShell, then `cargo build
   --release`. Output goes to `C:\lc` (set `CARGO_TARGET_DIR` first to change
   it), and `target` becomes a junction to it. You need these installed:
@@ -62,6 +62,12 @@ Everything runs offline once models are downloaded.
     folder, not into `target/release`).
   - No Intel OpenMP: ct2rs 0.12 cannot link it with MSVC, so MKL runs one
     thread per translator. Opus-MT is still as fast as on the Mac (big: 50–130 ms).
+- **The prebuilt sherpa-onnx libraries are pinned by SHA-256** in
+  `tools/sherpa-onnx-archives.txt`. `tools/sherpa-onnx-archives.sh` (and, on
+  Windows, `tools\windows-env.ps1`) puts the archive into the build's
+  `sherpa-onnx-prebuilt` cache only once it matches; sherpa-onnx-sys's build
+  script would otherwise download it from a GitHub release with no check,
+  and it ships in the installers. Update the file with sherpa-onnx.
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
   SentencePiece bundle different protobuf versions, which clash when both are
   static. build.rs adds an `@executable_path` rpath for the dylibs.
