@@ -252,4 +252,58 @@ mod tests {
         assert!(wav.exists() && again.exists());
         let _ = fs::remove_dir_all(dir);
     }
+
+    fn final_(t: &str, n: u64, at_secs: u64) -> Final {
+        use crate::caption::{Span, Utterance};
+        let utterance = (0..n).fold(Utterance::first(), |u, _| u.next());
+        let at = StreamPos::from_samples(at_secs * u64::from(MODEL_RATE));
+        let span = Span::new(at, StreamPos::from_samples((at_secs + 1) * u64::from(MODEL_RATE))).unwrap();
+        Final { utterance, text: Text::new(t).unwrap(), span, latency: Duration::ZERO }
+    }
+
+    fn translated(source: &Final, lang: &str, outcome: Result<&str, &str>) -> Event {
+        Event::Translated(Translation::Final(crate::translate::Translated {
+            source: source.clone(),
+            target: lang.parse().unwrap(),
+            outcome: outcome.map(|t| Text::new(t).unwrap()).map_err(str::to_owned),
+            took: Duration::ZERO,
+        }))
+    }
+
+    /// The text file lists each settled caption, timed from the start of
+    /// the saved audio, with its translations and failures.
+    #[test]
+    fn saves_the_captions_of_the_kept_stretch() {
+        let dir = std::env::temp_dir().join(format!("livecap-recording-captions-{}", std::process::id()));
+        let recent = Recent::new(String::new());
+        assert!(recent.is_empty());
+        let (old, hello) = (final_("old words", 0, 1), final_("hello", 1, 64));
+        recent.note(&Event::Caption(Caption::Final(old.clone())));
+        recent.push(&audio(62));
+        recent.push(&audio(4));
+        assert!(!recent.is_empty());
+        // The first caption ended (at 2 s) before the kept minute starts (at 6 s).
+        recent.note(&Event::Caption(Caption::Final(hello.clone())));
+        recent.note(&translated(&hello, "fr", Ok("bonjour")));
+        recent.note(&translated(&hello, "de", Err("no model")));
+        recent.note(&translated(&old, "fr", Ok("vieux mots")));
+        recent.push(&audio(1));
+        let txt = fs::read_to_string(recent.save(&dir).unwrap().with_extension("txt")).unwrap();
+        assert!(!txt.contains("old words"), "{txt}");
+        assert!(txt.contains("[  57.0 s] hello"), "{txt}");
+        assert!(txt.contains("de: translation failed: no model"), "{txt}");
+        assert!(txt.contains("fr: bonjour"), "{txt}");
+        assert!(txt.contains("it starts 7.0 s into the session"), "{txt}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stretch_without_captions_says_so() {
+        let dir = std::env::temp_dir().join(format!("livecap-recording-quiet-{}", std::process::id()));
+        let recent = Recent::new(String::new());
+        recent.push(&audio(1));
+        let txt = fs::read_to_string(recent.save(&dir).unwrap().with_extension("txt")).unwrap();
+        assert!(txt.contains("(No settled captions in this stretch.)"), "{txt}");
+        let _ = fs::remove_dir_all(dir);
+    }
 }
