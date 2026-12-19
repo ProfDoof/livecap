@@ -60,10 +60,11 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download, scan_cache_dir
-from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError, RevisionNotFoundError
+from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError, RepositoryNotFoundError, RevisionNotFoundError
 
 OUT = Path(__file__).resolve().parent.parent / "target" / "opus-mt-ct2"
 FILES = ["model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm"]
@@ -95,6 +96,36 @@ TARGET_TOKENS = {
 }
 
 
+def patiently(call, *args, **kwargs):
+    """Calls the Hub, waiting and asking again while it answers 429 Too Many
+    Requests: checking every model takes hundreds of requests, more than the
+    Hub allows a runner's IP address at once without a token."""
+    for wait in (30, 60, 120, 240, 300, 300, None):
+        try:
+            return call(*args, **kwargs)
+        except HfHubHTTPError as e:
+            response = getattr(e, "response", None)
+            if wait is None or response is None or response.status_code != 429:
+                raise
+            after = response.headers.get("Retry-After", "")
+            wait = max(wait, int(after)) if after.isdigit() else wait
+            print(f"The Hub is rate limiting; trying again in {wait} s", file=sys.stderr, flush=True)
+            time.sleep(wait)
+
+
+class Hub:
+    """HfApi, with every call made patiently."""
+
+    def __init__(self):
+        self.api = HfApi()
+
+    def __getattr__(self, name):
+        call = getattr(self.api, name)
+        # Some calls page through their results lazily: read them all inside
+        # the retry, so a 429 on a later page is retried too.
+        return lambda *args, **kwargs: patiently(lambda: list(call(*args, **kwargs)))
+
+
 def single(code: str) -> bool:
     return re.fullmatch(r"[a-z]{2,3}", code) is not None and code not in GROUPS | ODD
 
@@ -102,7 +133,7 @@ def single(code: str) -> bool:
 def wanted() -> dict[tuple[str, str, str], str]:
     """(size, from, to) for every pair to publish, with its repo's latest commit."""
     pairs = {}
-    for m in HfApi().list_models(author="Helsinki-NLP", search="opus-mt", expand=["sha"]):
+    for m in Hub().list_models(author="Helsinki-NLP", search="opus-mt", expand=["sha"]):
         name = m.id.split("/", 1)[1]
         for prefix, size in PREFIXES.items():
             rest = name.removeprefix(prefix + "-")
@@ -203,13 +234,13 @@ def drop_from_cache(repo: str) -> None:
 def published(repo: str) -> dict:
     """The repo's catalog.json, or an empty one before the first upload."""
     try:
-        path = hf_hub_download(repo, "catalog.json", repo_type="model")
+        path = patiently(hf_hub_download, repo, "catalog.json", repo_type="model")
     except (EntryNotFoundError, RepositoryNotFoundError):
         return {"format": 1, "models": []}
     return json.loads(Path(path).read_text())
 
 
-def source_files(api: HfApi, repo: str, revision: str) -> dict[str, str]:
+def source_files(api: Hub, repo: str, revision: str) -> dict[str, str]:
     """The blob ID of each file a conversion reads, at `revision`."""
     files = [f for f in api.list_repo_files(repo, revision=revision) if f in SOURCE_FILES]
     if not files:
@@ -228,7 +259,7 @@ def plan(repo: str) -> list[tuple[str, tuple[str, str, str], str, str]]:
       changed since);
     - "same": the catalog records the latest commit.
     """
-    api = HfApi()
+    api = Hub()
     cat = published(repo)
     models = {folder(m["size"], m["from"], m["to"]): m for m in cat["models"]}
     skipped = {s["name"]: s.get("source") for s in cat.get("skipped", [])}
@@ -283,7 +314,11 @@ def plan(repo: str) -> list[tuple[str, tuple[str, str, str], str, str]]:
 
 
 def check(args) -> None:
-    steps = plan(args.repo)
+    report(plan(args.repo))
+
+
+def report(steps) -> None:
+    """Prints what plan() found, and on GitHub Actions puts it on the run's page."""
     counts = {}
     lines = []
     for what, pair, sha, why in steps:
@@ -303,6 +338,8 @@ def check(args) -> None:
 def convert(args) -> None:
     if args.changed:
         steps = plan(args.changed)
+        # Shown here too, so a run that converts need not ask the Hub twice.
+        report(steps)
         pairs = {pair: sha for what, pair, sha, _ in steps if what in ("new", "changed")}
         # Commits to record without converting.
         for what, pair, sha, _ in steps:

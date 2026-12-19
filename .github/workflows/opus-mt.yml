@@ -52,10 +52,13 @@ jobs:
 
       # --locked: the packages are exactly those in the lock, which was
       # resolved by hand (uv lock --script tools/publish_opus_mt.py).
+      # Checking every model takes hundreds of requests to the Hub, so a run
+      # that converts lists them only once, in its Convert step.
       - name: List new and changed models
+        if: ${{ !inputs.upload }}
         run: uv run --locked tools/publish_opus_mt.py check "$HF_REPO"
 
-      - name: Convert them
+      - name: List and convert new and changed models
         if: inputs.upload
         run: uv run --locked tools/publish_opus_mt.py convert --changed "$HF_REPO" --jobs 2
 
