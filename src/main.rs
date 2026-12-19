@@ -30,7 +30,7 @@ use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
 use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Recognizer, Tuning};
 use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
-use speak::{SpeakSession, VoiceChoice};
+use speak::{SpeakSession, VoiceChoice, VoiceSettings};
 use translate::{Engine, Lang, Languages, Partials, Translation};
 
 #[derive(Parser)]
@@ -376,7 +376,7 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
                 (Model::Piper(id), Some(l)) => primary(id.entry().info().lang) == primary(l.as_str()),
                 _ => true,
             };
-            let terms = |model: &Model| catalog.find(model).map_or(String::new(), |o| licence_note(o));
+            let terms = |model: &Model| catalog.find(model).map_or(String::new(), licence_note);
             println!("Installed, in {}:", store.root().display());
             for model in store.installed_models().iter().filter(|m| shown(m)) {
                 println!("  {model:<36} {:>9}  {}", "", terms(model));
@@ -600,7 +600,7 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
                 Some(voice) => voice,
                 None => choose_voice(&store, settings.languages.to().first().context("no language to speak")?, permit.as_ref())?,
             };
-            run_speak(&store, source, settings, &output, voice, permit, voice_threads, &tuning)
+            run_speak(&store, source, settings, &output, VoiceSettings { choice: voice, permit, threads: voice_threads }, &tuning)
         }
         CliCommand::File { path, realtime, translate, tuning } => {
             let pace = if realtime { Pace::Live } else { Pace::Fast };
@@ -677,15 +677,13 @@ fn run_speak(
     source: Source,
     settings: TranslateSettings,
     output: &str,
-    voice: VoiceChoice,
-    permit: Option<models::NonCommercialUse>,
-    voice_threads: NonZeroU16,
+    voice: VoiceSettings,
     tuning: &TuningArgs,
 ) -> Result<()> {
     let to = settings.languages.to().first().cloned().context("no language to speak")?;
     eprintln!("Loading models…");
     let (tx, updates) = unbounded();
-    let session = SpeakSession::start(store.clone(), source, settings, tuning.tuning(), voice, permit, voice_threads, output, move |u| {
+    let session = SpeakSession::start(store.clone(), source, settings, tuning.tuning(), voice, output, move |u| {
         let _ = tx.send(u);
     })?;
     if !speak::is_virtual_mic(&session.output) {

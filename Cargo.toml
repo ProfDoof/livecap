@@ -114,3 +114,15 @@ frameworks = ["target/release/libsherpa-onnx-c-api.dylib", "target/release/libon
 # Install for the current user, without needing administrator rights.
 [package.metadata.packager.nsis]
 installer-mode = "currentUser"
+
+# Clippy's default lints, plus rules this code already keeps, so they stay
+# kept. Check with `cargo clippy --release --all-targets -- -D warnings` on
+# Windows and macOS (much of the code is per platform). Next candidates, each
+# to be turned on with its warnings checked: cast_possible_truncation,
+# cast_sign_loss and cast_possible_wrap (about 36 casts, sample counts and
+# FFI integers).
+[lints.clippy]
+# Every unsafe block says why it is sound, in a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"

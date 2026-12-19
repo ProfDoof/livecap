@@ -712,7 +712,7 @@ impl ModelsPage {
         if preview.clicked() {
             actions.push(Action::Preview(voice.clone(), lang.clone()));
         }
-        if shared.voice.as_ref() == Some(&voice) {
+        if shared.voice.as_ref() == Some(voice) {
             ui.label(RichText::new("in use").weak());
         } else {
             let use_it = ui.small_button("Use").on_hover_text("Speak for me with this voice, in this language");

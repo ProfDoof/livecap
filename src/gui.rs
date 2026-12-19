@@ -644,9 +644,7 @@ impl App {
             source,
             translate,
             tuning,
-            voice,
-            self.permit(),
-            speak::VOICE_THREADS,
+            speak::VoiceSettings { choice: voice, permit: self.permit(), threads: speak::VOICE_THREADS },
             &output,
             out,
         )?;
@@ -982,7 +980,7 @@ impl App {
             ui.label(format!("Playing {}", path.display()));
         }
         let heard = self.heard_options();
-        let mut into = self.into_options(self.form.speak.from.as_ref(), self.form.speak.engine);
+        let mut into = self.target_options(self.form.speak.from.as_ref(), self.form.speak.engine);
         into.retain(|l| speak::some_voice_speaks(l) || self.system_voices.iter().any(|v| v.speaks(l)));
         let connected = |name: &String, devices: &[String]| {
             if devices.contains(name) { name.clone() } else { format!("{name} (not connected)") }
@@ -1147,7 +1145,7 @@ impl App {
 
             ui.separator();
             ui.heading("Translate");
-            let (heard, into) = (self.heard_options(), self.into_options(self.form.from.as_ref(), self.form.engine));
+            let (heard, into) = (self.heard_options(), self.target_options(self.form.from.as_ref(), self.form.engine));
             let (installed, in_use) = (self.models.recognizers(), self.recognizer());
             let (mut more_from, mut more_into) = (None, None);
             egui::Grid::new("translate").num_columns(2).show(ui, |ui| {
@@ -1299,7 +1297,7 @@ impl App {
     /// The languages the chosen engine can translate the spoken language
     /// into with what is downloaded: any, for TranslateGemma or Apple
     /// Translation; for Opus-MT, those with a model from the spoken language.
-    fn into_options(&self, from: Option<&Lang>, engine: Engine) -> Vec<Lang> {
+    fn target_options(&self, from: Option<&Lang>, engine: Engine) -> Vec<Lang> {
         let any = match engine {
             #[cfg(target_os = "macos")]
             Engine::Apple => true,

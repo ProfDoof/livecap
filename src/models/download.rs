@@ -173,7 +173,7 @@ fn fetch_and_install(root: &Path, staging: &Path, offer: &Offer, cancel: &Atomic
         let mut meter = Meter { sha: sha2::Sha256::new(), read: 0, fetched: 0, cancel, report: &mut report };
         let fetched = match &part.unpack {
             Unpack::File(path) => fetch_file(&agent, part, &staging.join(path), &mut meter),
-            Unpack::TarBz2 => fetch_archive(&agent, part, &staging, &mut meter),
+            Unpack::TarBz2 => fetch_archive(&agent, part, staging, &mut meter),
         };
         let got = meter.fetched;
         fetched_before += got;

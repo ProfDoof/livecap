@@ -514,6 +514,16 @@ pub struct SpeakSession {
     pub output: String,
 }
 
+/// The voice a session speaks with, as chosen.
+pub struct VoiceSettings {
+    pub choice: VoiceChoice,
+    /// The user's word that they use livecap only non-commercially, which a
+    /// non-commercial voice needs.
+    pub permit: Option<NonCommercialUse>,
+    /// CPU threads for the voice.
+    pub threads: NonZeroU16,
+}
+
 impl SpeakSession {
     /// Starts listening, and on its own thread loads the voice and opens
     /// `output`, so it never blocks the caller. If either fails, the session
@@ -524,12 +534,11 @@ impl SpeakSession {
         source: Source,
         mut translate: TranslateSettings,
         tuning: Tuning,
-        voice: VoiceChoice,
-        permit: Option<NonCommercialUse>,
-        threads: NonZeroU16,
+        voice: VoiceSettings,
         output: &str,
         out: impl Fn(Update) + Send + Sync + 'static,
     ) -> Result<Self> {
+        let VoiceSettings { choice: voice, permit, threads } = voice;
         let [to] = translate.languages.to() else { bail!("speaking needs exactly one language to speak") };
         let to = to.clone();
         translate.partials = Partials::Off;

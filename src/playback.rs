@@ -93,35 +93,6 @@ impl Queued {
 /// Finished phrases the audio thread can set aside without allocating.
 const HEARD_ROOM: usize = 16;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn skipping_keeps_the_rest_of_the_phrase_being_heard() {
-        let mut queued = Queued::default();
-        queued.push(vec![1.0; 4]);
-        queued.push(vec![2.0; 3]);
-        queued.push(Vec::new());
-        queued.push(vec![3.0; 2]);
-        assert_eq!(queued.pop(), Some(1.0));
-        assert_eq!(queued.skip_waiting().0, 2);
-        assert_eq!(Vec::from_iter(std::iter::from_fn(|| queued.pop())), [1.0; 3]);
-        // The finished phrase was set aside for the caller to free.
-        let (skipped, freed) = queued.skip_waiting();
-        assert_eq!((skipped, freed), (0, vec![vec![1.0; 4]]));
-        // Nothing playing: the next phrase is whole.
-        queued.push(vec![4.0; 2]);
-        assert_eq!(queued.left, 2);
-        assert_eq!(queued.phrases, [vec![4.0; 2]]);
-        queued.push(vec![5.0; 3]);
-        assert_eq!(queued.pop(), Some(4.0));
-        assert_eq!(queued.left, 4);
-        assert_eq!(queued.clear(), [vec![4.0; 2], vec![5.0; 3]]);
-        assert_eq!((queued.pop(), queued.left), (None, 0));
-    }
-}
-
 /// An output device being played into. Silence when there is nothing to say.
 pub struct Output {
     _stream: cpal::Stream,
@@ -215,4 +186,33 @@ where
         None,
     )?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skipping_keeps_the_rest_of_the_phrase_being_heard() {
+        let mut queued = Queued::default();
+        queued.push(vec![1.0; 4]);
+        queued.push(vec![2.0; 3]);
+        queued.push(Vec::new());
+        queued.push(vec![3.0; 2]);
+        assert_eq!(queued.pop(), Some(1.0));
+        assert_eq!(queued.skip_waiting().0, 2);
+        assert_eq!(Vec::from_iter(std::iter::from_fn(|| queued.pop())), [1.0; 3]);
+        // The finished phrase was set aside for the caller to free.
+        let (skipped, freed) = queued.skip_waiting();
+        assert_eq!((skipped, freed), (0, vec![vec![1.0; 4]]));
+        // Nothing playing: the next phrase is whole.
+        queued.push(vec![4.0; 2]);
+        assert_eq!(queued.left, 2);
+        assert_eq!(queued.phrases, [vec![4.0; 2]]);
+        queued.push(vec![5.0; 3]);
+        assert_eq!(queued.pop(), Some(4.0));
+        assert_eq!(queued.left, 4);
+        assert_eq!(queued.clear(), [vec![4.0; 2], vec![5.0; 3]]);
+        assert_eq!((queued.pop(), queued.left), (None, 0));
+    }
 }
