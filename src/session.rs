@@ -111,7 +111,7 @@ struct Prepared {
 
 fn prepare(store: &ModelStore, translate: &TranslateSettings, tuning: &Tuning) -> Result<Prepared> {
     let spoken = translate.languages.from();
-    tuning.recognizer.check(spoken, tuning)?;
+    tuning.recognizer.check(spoken)?;
     let speech = match tuning.recognizer {
         Recognizer::Parakeet => match store.speech() {
             Ok(speech) => speech,

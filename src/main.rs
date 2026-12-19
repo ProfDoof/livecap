@@ -66,7 +66,9 @@ enum ModelsCommand {
         #[arg(long)]
         lang: Option<Lang>,
     },
-    /// Download models. Captions need `speech`; the translators are
+    /// Download models. Captions need speech recognition: `speech`
+    /// (Parakeet, also `parakeet`) or a Whisper model such as
+    /// `whisper-turbo`; the translators are
     /// `translategemma` and Opus-MT models such as `opus-mt-tc-big-en-fr`
     /// (better) or `opus-mt-en-fr` (faster); voices are `supertonic` and
     /// Piper voices such as `piper-es_ES-davefx-medium`.
@@ -854,6 +856,7 @@ mod tests {
             min_silence: ms(450),
             max_speech: PhraseLimit::new(ms(6_500)).unwrap(),
             partial_every: ms(400),
+            recognizer: Recognizer::Whisper(models::WhisperSize::Turbo),
             ..Tuning::default()
         };
         let translate = TranslateOverrides {
@@ -877,6 +880,7 @@ mod tests {
         assert_eq!(again.languages.to(), translate.languages.to());
         assert_eq!((again.engine, again.partials, again.opus.size), (Engine::OpusMt, Partials::Off, OpusSize::Base));
         let again = tuned.tuning();
+        assert_eq!(again.recognizer, tuning.recognizer);
         assert_eq!(again.threads, tuning.threads);
         assert_eq!(again.min_silence.get(), tuning.min_silence.get());
         assert_eq!(again.max_speech.get(), tuning.max_speech.get());

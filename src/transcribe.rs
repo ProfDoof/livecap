@@ -35,8 +35,10 @@ const CONTEXT: Duration = Duration::from_secs(2);
 /// silence, and the context always ends with the end of a phrase.
 const CONTEXT_GAP: Duration = Duration::from_millis(400);
 
-/// The most audio Whisper decodes at once.
-const WHISPER_WINDOW: Duration = Duration::from_secs(30);
+/// A little under the 30 s Whisper decodes at once; sherpa-onnx drops the rest. The
+/// VAD does not cut a phrase at `max_speech` (it only makes the phrase
+/// easier to end), so longer audio is decoded in equal pieces under this.
+const WHISPER_WINDOW: Duration = Duration::from_secs(29);
 /// Whisper's tokens per second of audio, at most. sherpa-onnx's 6 cut off
 /// short or quick speech (0.4 s got 2 tokens), and Chinese, Japanese and
 /// Thai can take 1-3 tokens a character. Its own cap of 224 a decode still
@@ -48,7 +50,10 @@ const HEARD: [&str; 25] =
     ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"];
 
 /// The languages Whisper hears, by its codes: ISO 639-1 where there is one,
-/// with `jw` for Javanese (`jv`) and `haw` and `yue` from ISO 639-3.
+/// with `jw` for Javanese (`jv`) and `haw` and `yue` from ISO 639-3. Only
+/// large-v3 and turbo know Cantonese (`yue`, last); the others know the
+/// first 99. sherpa-onnx ends the whole process on a language the model
+/// does not know, so this must never offer one: see [`whisper_codes`].
 const WHISPER_HEARS: [&str; 100] = [
     "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
     "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
@@ -96,32 +101,20 @@ impl Recognizer {
     pub fn languages(self) -> Vec<Lang> {
         let mut langs: Vec<Lang> = match self {
             Self::Parakeet => HEARD.iter().map(|code| code.parse().expect("a language code")).collect(),
-            Self::Whisper(_) => WHISPER_HEARS.iter().filter_map(|code| whisper_lang(code).parse().ok()).collect(),
+            Self::Whisper(size) => whisper_codes(size).iter().filter_map(|code| whisper_lang(code).parse().ok()).collect(),
         };
         langs.sort_by_key(Lang::label);
         langs
     }
 
-    /// Whether it can run with `tuning` and hear `spoken`, before loading
-    /// anything.
-    pub fn check(self, spoken: &Lang, tuning: &Tuning) -> Result<()> {
+    /// Whether it hears `spoken`, checked before loading anything.
+    pub fn check(self, spoken: &Lang) -> Result<()> {
         if !self.hears(spoken) {
-            anyhow::bail!(
-                "{} does not hear {}: choose another spoken language, or another recognizer",
-                self.title(),
-                spoken.label()
-            );
-        }
-        // A decode is the phrase and its preroll; sherpa-onnx drops whatever is
-        // past Whisper's window.
-        if let Recognizer::Whisper(_) = self
-            && tuning.max_speech.get() + PREROLL > WHISPER_WINDOW
-        {
-            anyhow::bail!(
-                "Whisper hears at most {} s at a time: set the longest phrase (--max-phrase-secs) to {} s or less",
-                WHISPER_WINDOW.as_secs(),
-                (WHISPER_WINDOW - PREROLL).as_secs()
-            );
+            let other = match Self::all().find(|r| r.hears(spoken)) {
+                Some(r) => format!(", or {} (--recognizer {r})", r.title()),
+                None => String::new(),
+            };
+            anyhow::bail!("{} does not hear {}: choose another spoken language{other}", self.title(), spoken.label());
         }
         Ok(())
     }
@@ -130,7 +123,7 @@ impl Recognizer {
     pub fn hears(self, lang: &Lang) -> bool {
         match self {
             Self::Parakeet => HEARD.contains(&base_code(lang)),
-            Self::Whisper(_) => whisper_language(lang).is_some(),
+            Self::Whisper(size) => whisper_language(size, lang).is_some(),
         }
     }
 }
@@ -178,15 +171,31 @@ fn base_code(lang: &Lang) -> &str {
     lang.as_str().split('-').next().unwrap_or_default()
 }
 
-/// Whisper's code for `lang`, if Whisper hears it: `jw` for Javanese, `no`
-/// for Bokmål.
-fn whisper_language(lang: &Lang) -> Option<&'static str> {
+/// The languages a Whisper model knows, by its codes.
+fn whisper_codes(size: WhisperSize) -> &'static [&'static str] {
+    match size {
+        WhisperSize::Turbo | WhisperSize::LargeV3 => &WHISPER_HEARS,
+        WhisperSize::Tiny | WhisperSize::Base | WhisperSize::Small | WhisperSize::Medium => &WHISPER_HEARS[..99],
+    }
+}
+
+/// The Whisper model's code for `lang`, if it hears it: `jw` for Javanese,
+/// `no` for Bokmål.
+fn whisper_language(size: WhisperSize, lang: &Lang) -> Option<&'static str> {
     let code = match base_code(lang) {
         "jv" => "jw",
         "nb" => "no",
         other => other,
     };
-    WHISPER_HEARS.iter().copied().find(|&c| c == code)
+    whisper_codes(size).iter().copied().find(|&c| c == code)
+}
+
+/// `samples` in as few equal pieces as fit Whisper's window, so that no
+/// piece is a sliver it would make words up for.
+fn whisper_pieces(samples: &[f32]) -> impl Iterator<Item = &[f32]> {
+    let window = samples_in(WHISPER_WINDOW);
+    let pieces = samples.len().div_ceil(window).max(1);
+    samples.chunks(samples.len().div_ceil(pieces).max(1))
 }
 
 /// The language code for one of Whisper's.
@@ -360,8 +369,8 @@ impl Transcriber {
                 ("Parakeet".to_owned(), Recognizer::Parakeet)
             }
             RecognizerFiles::Whisper(size, w) => {
-                Recognizer::Whisper(*size).check(spoken, tuning)?;
-                let language = whisper_language(spoken).expect("checked that Whisper hears it");
+                Recognizer::Whisper(*size).check(spoken)?;
+                let language = whisper_language(*size, spoken).expect("checked that Whisper hears it");
                 config.model_config.whisper = OfflineWhisperModelConfig {
                     encoder: Some(path(w.encoder())),
                     decoder: Some(path(w.decoder())),
@@ -465,13 +474,24 @@ impl Transcriber {
         }
     }
 
-    /// Recognizes `samples`, after the earlier speech in `context`, and
-    /// returns only the words that start within `samples`.
+    /// Recognizes `samples`: with Whisper, a window at a time; with
+    /// Parakeet, after the earlier speech in `context`, keeping only the
+    /// words that start within `samples`.
     fn decode(&self, samples: &[f32]) -> Option<Text> {
-        let stream = self.recognizer.create_stream();
         if let Recognizer::Whisper(_) = self.kind {
-            stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
+            let texts: Vec<String> = whisper_pieces(samples)
+                .filter_map(|piece| {
+                    let stream = self.recognizer.create_stream();
+                    stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
+                    stream.accept_waveform(MODEL_RATE as i32, piece);
+                    self.recognizer.decode(&stream);
+                    stream.get_result().map(|r| r.text.trim().to_owned())
+                })
+                .filter(|text| !text.is_empty())
+                .collect();
+            return Text::new(&texts.join(" "));
         }
+        let stream = self.recognizer.create_stream();
         if self.context.is_empty() {
             stream.accept_waveform(MODEL_RATE as i32, samples);
             self.recognizer.decode(&stream);
@@ -563,15 +583,35 @@ mod tests {
     }
 
     #[test]
-    fn whisper_phrases_fit_its_window() {
-        let whisper = Recognizer::Whisper(WhisperSize::Turbo);
-        let ja: Lang = "ja".parse().unwrap();
-        let limit = |secs: u64| Tuning { max_speech: PhraseLimit::new(Positive::from_millis(NonZeroU64::new(secs * 1000).unwrap())).unwrap(), ..Tuning::default() };
-        assert!(whisper.check(&ja, &limit(29)).is_ok());
-        assert!(whisper.check(&ja, &limit(30)).is_err());
-        // Parakeet has no window, but does not hear Japanese.
-        assert!(Recognizer::Parakeet.check(&"en".parse().unwrap(), &limit(60)).is_ok());
-        let error = Recognizer::Parakeet.check(&ja, &Tuning::default()).unwrap_err().to_string();
+    fn only_large_v3_and_turbo_hear_cantonese() {
+        let yue: Lang = "yue".parse().unwrap();
+        for size in WhisperSize::ALL {
+            let whisper = Recognizer::Whisper(size);
+            let knows = matches!(size, WhisperSize::Turbo | WhisperSize::LargeV3);
+            assert_eq!(whisper.hears(&yue), knows, "{size:?}");
+            assert_eq!(whisper.languages().contains(&yue), knows, "{size:?}");
+            assert_eq!(whisper.languages().len(), if knows { 100 } else { 99 }, "{size:?}");
+        }
+        // The error says which recognizer would hear it.
+        let error = Recognizer::Whisper(WhisperSize::Small).check(&yue).unwrap_err().to_string();
+        assert!(error.contains("Whisper turbo (--recognizer whisper-turbo)"), "{error}");
+        let error = Recognizer::Parakeet.check(&"ja".parse().unwrap()).unwrap_err().to_string();
         assert!(error.starts_with("Parakeet does not hear Japanese"), "{error}");
+    }
+
+    #[test]
+    fn long_phrases_go_to_whisper_in_equal_pieces() {
+        let window = samples_in(WHISPER_WINDOW);
+        for len in [0, 1, window, window + 1, 3 * window - 5, 70 * MODEL_RATE as usize] {
+            let samples = vec![0.0; len];
+            let pieces: Vec<_> = whisper_pieces(&samples).collect();
+            assert_eq!(pieces.iter().map(|p| p.len()).sum::<usize>(), len, "{len}");
+            assert!(pieces.iter().all(|p| p.len() <= window), "{len}");
+            assert_eq!(pieces.len(), len.div_ceil(window), "{len}");
+            // No sliver: the pieces differ by at most one window's share.
+            if let (Some(first), Some(last)) = (pieces.first(), pieces.last()) {
+                assert!(first.len() - last.len() <= pieces.len(), "{len}");
+            }
+        }
     }
 }

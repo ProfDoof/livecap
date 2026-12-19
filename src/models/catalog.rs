@@ -107,7 +107,8 @@ impl FromStr for Model {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "speech" => return Ok(Self::Speech),
+            // Parakeet, by the name `--recognizer` gives it too.
+            "speech" | "parakeet" => return Ok(Self::Speech),
             "translategemma" => return Ok(Self::Gemma),
             "supertonic" => return Ok(Self::Supertonic),
             _ => {}
@@ -547,11 +548,33 @@ fn english() -> Lang {
 mod tests {
     use super::*;
 
+    /// The files a speech recognizer's download writes are the files the
+    /// store checks before using it.
+    #[test]
+    fn recognizer_downloads_land_where_the_store_looks() {
+        let models = std::iter::once(Model::Speech).chain(WhisperSize::ALL.map(Model::Whisper));
+        for model in models {
+            let root = std::env::temp_dir().join(format!("livecap-offer-{}-{model}", std::process::id()));
+            let store = super::super::ModelStore::new(Some(root.clone())).unwrap();
+            assert!(!store.is_installed(&model), "{model}");
+            let offer = Catalog::fixed().find(&model).cloned().unwrap();
+            for part in &offer.parts {
+                let Unpack::File(path) = &part.unpack else { panic!("{model} is not unpacked from files") };
+                let path = root.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"").unwrap();
+            }
+            assert!(store.is_installed(&model), "{model}");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
     #[test]
     fn model_names_round_trip() {
         for name in ["speech", "translategemma", "supertonic", "opus-mt-en-fr", "opus-mt-tc-big-fr-en", "piper-es_ES-davefx-medium", "whisper-turbo", "whisper-large-v3"] {
             assert_eq!(name.parse::<Model>().unwrap().to_string(), name);
         }
+        assert_eq!("parakeet".parse::<Model>().unwrap(), Model::Speech);
         let big: Model = "opus-mt-tc-big-en-fr".parse().unwrap();
         assert!(matches!(big, Model::OpusMt(OpusPair { size: OpusSize::Big, .. })));
         for bad in ["opus-mt-en", "opus-mt-tc-big-", "whisper", "opus-mt-en-fr-de", "opus-mt-en-f r", "piper-nobody", "voice", "whisper-huge", "whisper-"] {

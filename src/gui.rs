@@ -1275,13 +1275,12 @@ impl App {
     /// The recognizer to use: the one chosen if it is downloaded, otherwise
     /// the first that is. `None` while none is.
     fn recognizer(&self) -> Option<Recognizer> {
-        let installed = self.models.recognizers();
-        if installed.contains(&self.form.recognizer) { Some(self.form.recognizer) } else { installed.first().copied() }
+        recognizer_to_use(self.form.recognizer, &self.models.recognizers())
     }
 
     /// The tuning for a session: the defaults, with the recognizer to use.
     fn tuning(&self) -> Result<Tuning> {
-        let recognizer = self.recognizer().context("download speech recognition under Models first")?;
+        let recognizer = self.recognizer().context("Download speech recognition under Models first.")?;
         Ok(Tuning { recognizer, ..Tuning::default() })
     }
 
@@ -1345,6 +1344,12 @@ fn refresh_button(ui: &mut egui::Ui) -> egui::Response {
     let button = ui.small_button("⟳").on_hover_text("Look for devices again");
     button.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Look for devices again"));
     button
+}
+
+/// The recognizer to use: `chosen` if it is `installed`, otherwise the first
+/// that is. `None` while none is.
+fn recognizer_to_use(chosen: Recognizer, installed: &[Recognizer]) -> Option<Recognizer> {
+    if installed.contains(&chosen) { Some(chosen) } else { installed.first().copied() }
 }
 
 /// A drop-down of the downloaded recognizers, showing `in_use`, the one
@@ -1994,6 +1999,16 @@ mod tests {
         let none = ron::to_string(&Form::default()).unwrap();
         assert!(none.contains(r#"voice:"""#), "{none}");
         assert_eq!(ron::from_str::<Form>(&none).unwrap().speak.voice, None);
+    }
+
+    #[test]
+    fn a_recognizer_not_downloaded_gives_way_to_one_that_is() {
+        use crate::models::WhisperSize::{Small, Turbo};
+        let (parakeet, turbo, small) = (Recognizer::Parakeet, Recognizer::Whisper(Turbo), Recognizer::Whisper(Small));
+        assert_eq!(recognizer_to_use(turbo, &[parakeet, turbo]), Some(turbo));
+        assert_eq!(recognizer_to_use(turbo, &[parakeet, small]), Some(parakeet));
+        assert_eq!(recognizer_to_use(parakeet, &[small]), Some(small));
+        assert_eq!(recognizer_to_use(parakeet, &[]), None);
     }
 
     #[test]
