@@ -142,3 +142,52 @@ pub const fn terms_of(licence: Licence, base: Option<Licence>) -> Terms {
         _ => own,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// data/piper-voices.toml names licences by id, so every id reads back
+    /// as its licence, and no two licences share one.
+    #[test]
+    fn licence_ids_round_trip() {
+        for licence in Licence::ALL {
+            assert_eq!(Licence::from_id(licence.id()), Some(licence), "{licence}");
+            assert_eq!(licence.to_string(), licence.id());
+        }
+        assert_eq!(Licence::from_id("mit"), None, "ids are case-sensitive");
+        assert_eq!(Licence::from_id(""), None);
+    }
+
+    /// `ALL` lists every licence once, so `from_id` misses none.
+    #[test]
+    fn all_lists_each_licence_once() {
+        let mut ids: Vec<_> = Licence::ALL.iter().map(|l| l.id()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), Licence::ALL.len());
+    }
+
+    /// A model trained from another takes the stricter terms of the two,
+    /// whichever side they come from.
+    #[test]
+    fn a_trained_model_takes_the_stricter_terms() {
+        assert_eq!(terms_of(Licence::Mit, None), Terms::AnyUse);
+        assert_eq!(terms_of(Licence::Mit, Some(Licence::Blizzard2013)), Terms::NonCommercial);
+        assert_eq!(terms_of(Licence::CcByNc4, Some(Licence::Mit)), Terms::NonCommercial);
+        assert_eq!(terms_of(Licence::CcBy4, Some(Licence::OpenRailM)), Terms::WithRules);
+        assert_eq!(terms_of(Licence::OpenRailM, Some(Licence::CcByNcSa4)), Terms::NonCommercial);
+        for a in Licence::ALL {
+            for b in Licence::ALL {
+                assert_eq!(terms_of(a, Some(b)), a.terms().max(b.terms()), "{a} from {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn terms_read_as_words() {
+        assert_eq!(Terms::AnyUse.to_string(), "any use");
+        assert_eq!(Terms::WithRules.to_string(), "any use, with rules");
+        assert_eq!(Terms::NonCommercial.to_string(), "non-commercial only");
+    }
+}
