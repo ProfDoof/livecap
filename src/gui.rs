@@ -17,9 +17,9 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::capture::{self, Pace, Source, SourceKind};
 use crate::models::{Model, ModelStore, OpusSize};
+use crate::models::{NonCommercialUse, Terms};
 use crate::recording::{self, Recent};
 use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
-use crate::models::{NonCommercialUse, Terms};
 use crate::speak::{self, SpeakSession, VoiceChoice};
 use crate::transcribe::{Recognizer, Suggestion, Tuning};
 use crate::transcript::Transcript;
@@ -123,14 +123,7 @@ struct SpeakForm {
 
 impl Default for SpeakForm {
     fn default() -> Self {
-        Self {
-            mic: None,
-            from: "en".parse().ok(),
-            to: "es".parse().ok(),
-            engine: default_engine(),
-            voice: None,
-            output: None,
-        }
+        Self { mic: None, from: "en".parse().ok(), to: "es".parse().ok(), engine: default_engine(), voice: None, output: None }
     }
 }
 
@@ -375,7 +368,10 @@ impl Running {
 /// only a running session can be stopped.
 enum Status {
     Loading(Running),
-    Listening { session: Running, device: String },
+    Listening {
+        session: Running,
+        device: String,
+    },
     /// Stop was asked for; updates keep arriving until `Stopped`.
     Stopping,
 }
@@ -461,12 +457,7 @@ struct App {
 
 impl App {
     /// Settings saved last time, with `overrides` from the command line on top.
-    fn new(
-        cc: &eframe::CreationContext<'_>,
-        store: ModelStore,
-        overrides: &TranslateOverrides,
-        play: Option<PathBuf>,
-    ) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, store: ModelStore, overrides: &TranslateOverrides, play: Option<PathBuf>) -> Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         #[cfg(target_os = "macos")]
         macos::install_menu_bar(&cc.egui_ctx);
@@ -765,9 +756,7 @@ impl App {
                 Update::Event(event) => self.transcript.apply(&event),
                 Update::Stopped { dropped_buffers } => {
                     if dropped_buffers > 0 {
-                        self.messages.push(format!(
-                            "{dropped_buffers} audio buffers were dropped because recognition fell behind."
-                        ));
+                        self.messages.push(format!("{dropped_buffers} audio buffers were dropped because recognition fell behind."));
                     }
                     ended = true;
                 }
@@ -1016,7 +1005,15 @@ impl App {
             recognizer_choice(ui, "speak-recognizer", chosen_recognizer, &recognizers, recognizer).labelled_by(label.id);
             ui.end_row();
             let label = ui.label("You speak");
-            more_from = lang_pick::one(ui, "speak-from", &label, &mut speak.from, &heard, heard_absent(&heard), heard.is_empty().then_some("Download speech recognition…"));
+            more_from = lang_pick::one(
+                ui,
+                "speak-from",
+                &label,
+                &mut speak.from,
+                &heard,
+                heard_absent(&heard),
+                heard.is_empty().then_some("Download speech recognition…"),
+            );
             ui.end_row();
             let label = ui.label("Speak in");
             more_into = lang_pick::one(ui, "speak-to", &label, &mut speak.to, &into, "not downloaded", Some("For more languages…"));
@@ -1087,10 +1084,7 @@ impl App {
         let warn = |ui: &mut egui::Ui, text: String| ui.label(RichText::new(text).color(Color32::from_rgb(255, 190, 90)));
         match &self.form.speak.output {
             None => {
-                warn(
-                    ui,
-                    "No virtual microphone found. Install BlackHole (Mac) or VB-CABLE (Windows), then press ⟳.".into(),
-                );
+                warn(ui, "No virtual microphone found. Install BlackHole (Mac) or VB-CABLE (Windows), then press ⟳.".into());
             }
             Some(o) if !self.outputs.contains(o) => {
                 warn(ui, format!("{o} is not connected. Connect it and press ⟳, or choose another device."));
@@ -1153,7 +1147,15 @@ impl App {
                 recognizer_choice(ui, "recognizer", &mut self.form.recognizer, &installed, in_use).labelled_by(label.id);
                 ui.end_row();
                 let label = ui.label("Spoken language");
-                more_from = lang_pick::one(ui, "from", &label, &mut self.form.from, &heard, heard_absent(&heard), heard.is_empty().then_some("Download speech recognition…"));
+                more_from = lang_pick::one(
+                    ui,
+                    "from",
+                    &label,
+                    &mut self.form.from,
+                    &heard,
+                    heard_absent(&heard),
+                    heard.is_empty().then_some("Download speech recognition…"),
+                );
                 ui.end_row();
                 let label = ui.label("Into");
                 more_into = lang_pick::many(ui, "to", &label, &mut self.form.to, &into, Some("For more languages…"));
@@ -1229,8 +1231,7 @@ impl App {
         ui.add(egui::Slider::new(&mut self.look.opacity, 0.0..=1.0).text("Background"));
         ui.checkbox(&mut self.look.show_original, "Show the original as well as translations");
         if ui.checkbox(&mut self.look.always_on_top, "Keep on top of other windows").changed() {
-            let level =
-                if self.look.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
+            let level = if self.look.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
         }
         #[cfg(target_os = "macos")]
@@ -1489,18 +1490,14 @@ impl eframe::App for App {
             }
             return;
         }
-        egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(background).inner_margin(6.0))
-            .show(ui, |ui| self.toolbar(ui));
+        egui::Panel::top("toolbar").frame(egui::Frame::new().fill(background).inner_margin(6.0)).show(ui, |ui| self.toolbar(ui));
         if self.show_settings {
             egui::Panel::left("settings")
                 .frame(egui::Frame::new().fill(Color32::from_black_alpha(alpha.max(200))).inner_margin(8.0))
                 .resizable(false)
                 .show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| self.settings(ui)));
         }
-        egui::CentralPanel::no_frame()
-            .frame(egui::Frame::new().fill(background).inner_margin(10.0))
-            .show(ui, |ui| self.captions(ui));
+        egui::CentralPanel::no_frame().frame(egui::Frame::new().fill(background).inner_margin(10.0)).show(ui, |ui| self.captions(ui));
     }
 
     /// Lets a running session wind down before the process ends. GPU

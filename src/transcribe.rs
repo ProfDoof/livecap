@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use sherpa_onnx::{
-    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, OfflineWhisperModelConfig,
-    SileroVadModelConfig, VadModelConfig, VoiceActivityDetector,
+    OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig, OfflineWhisperModelConfig, SileroVadModelConfig,
+    VadModelConfig, VoiceActivityDetector,
 };
 
 use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
@@ -46,8 +46,10 @@ const WHISPER_WINDOW: Duration = Duration::from_secs(29);
 const WHISPER_TOKENS_PER_SECOND: &str = "50";
 
 /// The languages Parakeet TDT 0.6B v3 hears.
-const HEARD: [&str; 25] =
-    ["bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk"];
+const HEARD: [&str; 25] = [
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt", "pl", "pt", "ro", "sk", "sl", "es",
+    "sv", "ru", "uk",
+];
 
 /// The languages Whisper hears, by its codes: ISO 639-1 where there is one,
 /// with `jw` for Javanese (`jv`) and `haw` and `yue` from ISO 639-3. Only
@@ -55,11 +57,11 @@ const HEARD: [&str; 25] =
 /// first 99. sherpa-onnx ends the whole process on a language the model
 /// does not know, so this must never offer one: see [`whisper_codes`].
 const WHISPER_HEARS: [&str; 100] = [
-    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi",
-    "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk",
-    "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
-    "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
-    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he", "uk",
+    "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn",
+    "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si", "km", "sn",
+    "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my",
+    "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
 ];
 
 /// Which model turns speech into text. Saved by its name, as on the command
@@ -490,9 +492,7 @@ impl Transcriber {
             let waited = self.fed.as_duration().saturating_sub(end.as_duration());
             let utterance = self.utterance;
             match (text, Span::new(start, end)) {
-                (Some(text), Some(span)) => {
-                    emit(Caption::Final(Final { utterance, text, span, latency: waited + began.elapsed() }))
-                }
+                (Some(text), Some(span)) => emit(Caption::Final(Final { utterance, text, span, latency: waited + began.elapsed() })),
                 _ if self.last_partial.is_some() => emit(Caption::Ended(utterance)),
                 _ => {}
             }

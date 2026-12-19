@@ -11,9 +11,9 @@
 use std::marker::PhantomData;
 
 use super::catalog::Sha256;
-use super::licence::{Licence, Terms};
 #[cfg(test)]
 use super::licence::terms_of;
+use super::licence::{Licence, Terms};
 
 /// Terms on a voice's type: [`AnyUse`], [`WithRules`] or [`NonCommercial`].
 pub trait Permission: sealed::Sealed + 'static {

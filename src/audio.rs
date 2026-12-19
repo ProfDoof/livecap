@@ -135,11 +135,7 @@ impl Conditioner {
             return;
         }
         let scale = 1.0 / self.channels as f32;
-        self.mono.extend(
-            interleaved
-                .chunks_exact(self.channels)
-                .map(|frame| frame.iter().sum::<f32>() * scale),
-        );
+        self.mono.extend(interleaved.chunks_exact(self.channels).map(|frame| frame.iter().sum::<f32>() * scale));
     }
 }
 

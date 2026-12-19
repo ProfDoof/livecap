@@ -1,6 +1,6 @@
 mod audio;
-mod capture;
 mod caption;
+mod capture;
 mod folders;
 mod gui;
 mod models;
@@ -15,8 +15,8 @@ mod transcript;
 mod translate;
 
 use std::collections::BTreeMap;
-use std::num::{NonZeroU16, NonZeroU64};
 use std::io::{IsTerminal, Write};
+use std::num::{NonZeroU16, NonZeroU64};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,12 +25,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use crossbeam_channel::unbounded;
 
-use capture::{Pace, Source, SourceKind};
 use caption::{Caption, Partial, Text};
+use capture::{Pace, Source, SourceKind};
 use models::{Model, ModelStore, OpusSize};
-use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Recognizer, Tuning};
 use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
 use speak::{SpeakSession, VoiceChoice, VoiceSettings};
+use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Recognizer, Tuning};
 use translate::{Engine, Lang, Languages, Partials, Translation};
 
 #[derive(Parser)]
@@ -276,9 +276,7 @@ impl TuningArgs {
 
 fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
     let secs: f32 = s.parse().map_err(|e| format!("{e}"))?;
-    Positive::from_secs_f32(secs)
-        .and_then(PhraseLimit::new)
-        .ok_or_else(|| format!("must be at least {} s", MIN_PHRASE_LIMIT.as_secs()))
+    Positive::from_secs_f32(secs).and_then(PhraseLimit::new).ok_or_else(|| format!("must be at least {} s", MIN_PHRASE_LIMIT.as_secs()))
 }
 
 fn main() -> std::process::ExitCode {
@@ -335,7 +333,6 @@ fn parse_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Cli {
 
 /// Runs a terminal command and exits.
 fn run_cli(models_dir: Option<PathBuf>, command: CliCommand) -> std::process::ExitCode {
-
     // On macOS the main thread belongs to Apple's frameworks (see
     // `translate::serve_main_thread`), so the app runs on a thread of its own
     // and ends the process itself.
@@ -410,9 +407,7 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
             let on_ctrl_c = Arc::clone(&cancel);
             ctrlc::set_handler(move || on_ctrl_c.store(true, Ordering::Relaxed))?;
             for model in &models {
-                let offer = catalog
-                    .find(model)
-                    .ok_or_else(|| anyhow!("{model} cannot be downloaded; see `livecap models list`"))?;
+                let offer = catalog.find(model).ok_or_else(|| anyhow!("{model} cannot be downloaded; see `livecap models list`"))?;
                 if offer.terms() == models::Terms::NonCommercial && !non_commercial {
                     bail!(
                         "{model} is licensed only for non-commercial use ({}); add --non-commercial if that is how you will use it",
@@ -580,9 +575,7 @@ fn app(models_dir: Option<PathBuf>, command: CliCommand) -> Result<()> {
             }
             Ok(())
         }
-        CliCommand::Run { source, device, translate, tuning } => {
-            run_session(&store, Source::new(source, device), &translate, &tuning)
-        }
+        CliCommand::Run { source, device, translate, tuning } => run_session(&store, Source::new(source, device), &translate, &tuning),
         CliCommand::Speak { to, from, engine, output, mic, file, voice, non_commercial, voice_threads, tuning } => {
             let from = from.unwrap_or_else(|| "en".parse().expect("a valid language code"));
             let settings = TranslateSettings {
@@ -667,7 +660,9 @@ fn choose_voice(store: &ModelStore, lang: &Lang, permit: Option<&models::NonComm
     }
     // None was allowed, so any that speaks it is non-commercial.
     if installed.iter().any(|v| v.speaks(lang)) {
-        bail!("the installed voices for {lang} are licensed only for non-commercial use: pass --non-commercial if that is how you use them, or add another voice (`livecap models list --lang {lang}`)");
+        bail!(
+            "the installed voices for {lang} are licensed only for non-commercial use: pass --non-commercial if that is how you use them, or add another voice (`livecap models list --lang {lang}`)"
+        );
     }
     bail!("no installed voice speaks {lang}: add one (`livecap models list --lang {lang}`)")
 }

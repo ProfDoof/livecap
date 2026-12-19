@@ -13,8 +13,8 @@
 pub mod apple;
 
 use std::fmt;
-use std::str::FromStr;
 use std::num::NonZeroU16;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -25,8 +25,8 @@ use crossbeam_channel::{Sender, unbounded};
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
 
 use crate::audio::SampleRate;
-use crate::capture::Source;
 use crate::caption::Text;
+use crate::capture::Source;
 use crate::models::{Model, ModelStore, NonCommercialUse, Permission, PiperEntry, PiperId, PiperVoice, Quality, SupertonicModel, Terms};
 use crate::phonemes::Phonemizer;
 use crate::playback::Output;
@@ -41,8 +41,8 @@ pub const MAX_BEHIND: Duration = Duration::from_secs(10);
 
 /// The languages Supertonic 3 speaks, by their primary language subtag.
 const LANGUAGES: [&str; 31] = [
-    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv",
-    "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
+    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "nl", "pl",
+    "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
 ];
 
 /// Diffusion steps per phrase. Fewer is faster: 3 was as clear as the default
@@ -124,10 +124,17 @@ impl Speech {
 pub enum VoiceChoice {
     Supertonic(Speaker),
     /// A Piper voice, and which of its speakers (most have one, numbered 0).
-    Piper { voice: PiperId, speaker: u32 },
+    Piper {
+        voice: PiperId,
+        speaker: u32,
+    },
     /// A macOS voice, by its identifier, with its name and language as macOS
     /// gave them.
-    Apple { id: String, name: String, lang: String },
+    Apple {
+        id: String,
+        name: String,
+        lang: String,
+    },
 }
 
 impl VoiceChoice {
@@ -321,8 +328,14 @@ pub struct Voice {
 }
 
 enum Engine {
-    Supertonic { speaker: Speaker, lang: Lang },
-    Piper { phonemizer: Phonemizer, speaker: u32 },
+    Supertonic {
+        speaker: Speaker,
+        lang: Lang,
+    },
+    Piper {
+        phonemizer: Phonemizer,
+        speaker: u32,
+    },
     #[cfg(target_os = "macos")]
     Apple(apple::AppleSpeaker),
 }
@@ -399,7 +412,8 @@ impl Voice {
             bail!("the voice {} has {} speaker(s), numbered from 0", voice.info.id, voice.info.speakers);
         }
         let json = std::fs::read_to_string(model.onnx_json())?;
-        let settings: PiperConfig = serde_json::from_str(&json).with_context(|| format!("could not read {}", model.onnx_json().display()))?;
+        let settings: PiperConfig =
+            serde_json::from_str(&json).with_context(|| format!("could not read {}", model.onnx_json().display()))?;
         let path = |p: std::path::PathBuf| Some(p.to_string_lossy().into_owned());
         let mut config = OfflineTtsConfig::default();
         let vits = &mut config.model.vits;

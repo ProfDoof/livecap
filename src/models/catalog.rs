@@ -19,8 +19,7 @@ pub(super) const OPUS_REPO: &str = "ProfDoof101/livecap-opus-mt-ct2";
 /// Files of sherpa-onnx's GitHub releases that have no copy on Hugging Face
 /// from their makers, mirrored there at a fixed commit (Silero and the
 /// Piper voices). `tools/voice-catalog -- mirror` fills the mirror.
-const MIRROR_FILES: &str =
-    "https://huggingface.co/ProfDoof101/livecap-sherpa-onnx/resolve/8b857082aab7342af57aa7037c004a61f9ebbdb4";
+const MIRROR_FILES: &str = "https://huggingface.co/ProfDoof101/livecap-sherpa-onnx/resolve/8b857082aab7342af57aa7037c004a61f9ebbdb4";
 /// Parakeet's files, at a fixed commit. sherpa-onnx replaces its release
 /// archives in place (the Parakeet one changed on 2026-12-14), which breaks
 /// any pinned SHA-256; a Hugging Face commit never changes. This is the
@@ -123,10 +122,13 @@ impl FromStr for Model {
                 .ok_or_else(|| format!("{voice:?} is not a Piper voice livecap offers; see `livecap models list`"));
         }
         // The longer prefix first: "opus-mt-" also starts "opus-mt-tc-big-".
-        let sized = [OpusSize::Big, OpusSize::Base]
-            .into_iter()
-            .find_map(|size| Some((size, s.strip_prefix(size.prefix())?.strip_prefix('-')?)));
-        let invalid = || format!("{s:?} is not a model: use speech, whisper-turbo, translategemma, supertonic, a name such as opus-mt-tc-big-en-fr, or piper- and a voice");
+        let sized =
+            [OpusSize::Big, OpusSize::Base].into_iter().find_map(|size| Some((size, s.strip_prefix(size.prefix())?.strip_prefix('-')?)));
+        let invalid = || {
+            format!(
+                "{s:?} is not a model: use speech, whisper-turbo, translategemma, supertonic, a name such as opus-mt-tc-big-en-fr, or piper- and a voice"
+            )
+        };
         let (size, pair) = sized.ok_or_else(invalid)?;
         // Opus-MT names use plain codes, without the subtags a Lang allows.
         let [from, to] = pair.split('-').collect::<Vec<_>>()[..] else { return Err(invalid()) };
@@ -533,9 +535,9 @@ impl Catalog {
 
     /// The big Opus-MT model from `from` into `to`, or the base one.
     fn best_opus(&self, from: &Lang, to: &Lang) -> Option<&Offer> {
-        [OpusSize::Big, OpusSize::Base].into_iter().find_map(|size| {
-            self.find(&Model::OpusMt(OpusPair { from: from.clone(), to: to.clone(), size }))
-        })
+        [OpusSize::Big, OpusSize::Base]
+            .into_iter()
+            .find_map(|size| self.find(&Model::OpusMt(OpusPair { from: from.clone(), to: to.clone(), size })))
     }
 }
 
@@ -576,13 +578,32 @@ mod tests {
 
     #[test]
     fn model_names_round_trip() {
-        for name in ["speech", "translategemma", "supertonic", "opus-mt-en-fr", "opus-mt-tc-big-fr-en", "piper-es_ES-davefx-medium", "whisper-turbo", "whisper-large-v3"] {
+        for name in [
+            "speech",
+            "translategemma",
+            "supertonic",
+            "opus-mt-en-fr",
+            "opus-mt-tc-big-fr-en",
+            "piper-es_ES-davefx-medium",
+            "whisper-turbo",
+            "whisper-large-v3",
+        ] {
             assert_eq!(name.parse::<Model>().unwrap().to_string(), name);
         }
         assert_eq!("parakeet".parse::<Model>().unwrap(), Model::Speech);
         let big: Model = "opus-mt-tc-big-en-fr".parse().unwrap();
         assert!(matches!(big, Model::OpusMt(OpusPair { size: OpusSize::Big, .. })));
-        for bad in ["opus-mt-en", "opus-mt-tc-big-", "whisper", "opus-mt-en-fr-de", "opus-mt-en-f r", "piper-nobody", "voice", "whisper-huge", "whisper-"] {
+        for bad in [
+            "opus-mt-en",
+            "opus-mt-tc-big-",
+            "whisper",
+            "opus-mt-en-fr-de",
+            "opus-mt-en-f r",
+            "piper-nobody",
+            "voice",
+            "whisper-huge",
+            "whisper-",
+        ] {
             assert!(bad.parse::<Model>().is_err(), "{bad}");
         }
     }
@@ -619,8 +640,12 @@ mod tests {
             good.join(","),
         );
         let catalog = Catalog::with_opus_mt(&json).unwrap();
-        let names: Vec<_> =
-            catalog.offers().iter().map(|o| o.model.to_string()).filter(|n| !n.starts_with("piper-") && !n.starts_with("whisper-")).collect();
+        let names: Vec<_> = catalog
+            .offers()
+            .iter()
+            .map(|o| o.model.to_string())
+            .filter(|n| !n.starts_with("piper-") && !n.starts_with("whisper-"))
+            .collect();
         assert_eq!(names, ["speech", "translategemma", "supertonic", "opus-mt-tc-big-en-fr"]);
         let fr = catalog.offers().last().unwrap();
         assert_eq!(fr.bytes, 50);
@@ -645,9 +670,8 @@ mod tests {
             .join(",")
         );
         let catalog = Catalog::with_opus_mt(&json).unwrap();
-        let names = |lang: &str| -> Vec<String> {
-            catalog.language_pack(&lang.parse().unwrap()).iter().map(|o| o.model.to_string()).collect()
-        };
+        let names =
+            |lang: &str| -> Vec<String> { catalog.language_pack(&lang.parse().unwrap()).iter().map(|o| o.model.to_string()).collect() };
         assert_eq!(names("es"), ["speech", "opus-mt-tc-big-en-es", "opus-mt-es-en"]);
         // Afrikaans is not heard by speech recognition, so there is no af-en.
         assert_eq!(names("af"), ["speech", "opus-mt-en-af"]);

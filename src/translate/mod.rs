@@ -40,8 +40,7 @@ impl FromStr for Lang {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let valid = !s.is_empty()
-            && s.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()));
+        let valid = !s.is_empty() && s.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric()));
         if !valid {
             return Err(format!("{s:?} is not a language code such as en or zh-Hans"));
         }
@@ -93,9 +92,7 @@ impl Lang {
     /// A language as typed: an English name such as "spanish", or a code.
     pub fn find(text: &str) -> Option<Self> {
         let text = text.trim();
-        let by_name = gemma_langs::LANGUAGES
-            .iter()
-            .find(|(code, name)| !code.contains('-') && name.eq_ignore_ascii_case(text));
+        let by_name = gemma_langs::LANGUAGES.iter().find(|(code, name)| !code.contains('-') && name.eq_ignore_ascii_case(text));
         match by_name {
             Some((code, _)) => code.parse().ok(),
             None => text.parse().ok(),
@@ -115,11 +112,8 @@ impl Lang {
 
     /// Every language with a name of its own (no regional variants), by name.
     pub fn named() -> Vec<Self> {
-        let mut langs: Vec<Self> = gemma_langs::LANGUAGES
-            .iter()
-            .filter(|(code, _)| !code.contains('-'))
-            .filter_map(|(code, _)| code.parse().ok())
-            .collect();
+        let mut langs: Vec<Self> =
+            gemma_langs::LANGUAGES.iter().filter(|(code, _)| !code.contains('-')).filter_map(|(code, _)| code.parse().ok()).collect();
         langs.sort_by_key(Self::label);
         langs
     }
@@ -261,13 +255,7 @@ impl FromStr for Partials {
 
 /// Opens a translator for a pair, failing now rather than mid-session if the
 /// pair cannot be translated.
-pub fn open(
-    engine: Engine,
-    store: &ModelStore,
-    pair: &Pair,
-    opus: OpusSettings,
-    gemma: GemmaSettings,
-) -> Result<Box<dyn Translator>> {
+pub fn open(engine: Engine, store: &ModelStore, pair: &Pair, opus: OpusSettings, gemma: GemmaSettings) -> Result<Box<dyn Translator>> {
     let (from, to) = (pair.from(), pair.to());
     Ok(match engine {
         #[cfg(target_os = "macos")]

@@ -1,8 +1,8 @@
 //! Opus-MT (Helsinki-NLP Marian models) run by CTranslate2. One model per
 //! language pair, converted to int8 for CTranslate2 (`livecap models add`).
 
-use std::num::NonZeroU16;
 use std::fs;
+use std::num::NonZeroU16;
 
 use anyhow::{Context, Result, bail};
 use ct2rs::tokenizers::sentencepiece::Tokenizer as SentencePiece;
@@ -53,8 +53,8 @@ impl ct2rs::Tokenizer for Steered {
 /// language: those have tokens such as `>>por<<` in their vocabulary.
 fn target_token(model: &OpusMtModel, to: &Lang) -> Result<Option<String>> {
     let path = model.shared_vocabulary();
-    let vocab: Vec<String> = serde_json::from_str(&fs::read_to_string(&path)?)
-        .with_context(|| format!("could not read {}", path.display()))?;
+    let vocab: Vec<String> =
+        serde_json::from_str(&fs::read_to_string(&path)?).with_context(|| format!("could not read {}", path.display()))?;
     let is_target = |t: &String| t.starts_with(">>") && t.ends_with("<<");
     if !vocab.iter().any(is_target) {
         return Ok(None);
@@ -72,11 +72,7 @@ impl OpusMt {
         let pieces = SentencePiece::from_file(narrow_safe(&model.source_spm()), narrow_safe(&model.target_spm()))
             .context("could not load the Opus-MT tokenizer")?;
         let tokenizer = Steered { pieces, target: target_token(model, to)? };
-        let config = Config {
-            compute_type: ComputeType::INT8,
-            num_threads_per_replica: usize::from(threads.get()),
-            ..Config::default()
-        };
+        let config = Config { compute_type: ComputeType::INT8, num_threads_per_replica: usize::from(threads.get()), ..Config::default() };
         let translator = ct2rs::Translator::with_tokenizer(narrow_safe(model.dir()), tokenizer, &config)
             .with_context(|| format!("could not load {}", model.dir().display()))?;
         let options = TranslationOptions {

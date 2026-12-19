@@ -1,0 +1,3 @@
+# Commits that only reformat, for `git blame --ignore-revs-file` (GitHub
+# reads this file by itself).
+38448043d019c57a64c8de19cfa79f5585ca44e52edb523cb1307aa3d0dd1f7c # Format the code with rustfmt
