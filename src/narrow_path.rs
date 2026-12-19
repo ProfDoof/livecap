@@ -35,3 +35,32 @@ pub fn narrow_safe(path: &Path) -> PathBuf {
 pub fn narrow_safe(path: &Path) -> PathBuf {
     path.to_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_paths_are_left_alone() {
+        let path = std::env::temp_dir().join("livecap-plain");
+        assert_eq!(narrow_safe(&path), path);
+    }
+
+    /// A folder named outside the ANSI code page still reaches the same files,
+    /// and on Windows, where the volume keeps short names, by an ASCII path.
+    #[test]
+    fn non_ascii_folders_reach_the_same_files() {
+        let dir = std::env::temp_dir().join(format!("livecap-модели-日本-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("source.spm"), b"vocabulary").unwrap();
+        let narrow = narrow_safe(&dir);
+        assert_eq!(std::fs::read(narrow.join("source.spm")).unwrap(), b"vocabulary");
+        if narrow != dir {
+            assert!(narrow.to_str().is_some_and(str::is_ascii), "{}", narrow.display());
+        }
+        // Nothing can be shortened in a path that does not exist.
+        let missing = dir.join("нет");
+        assert_eq!(narrow_safe(&missing), missing);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

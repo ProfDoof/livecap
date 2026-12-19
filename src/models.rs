@@ -547,3 +547,155 @@ impl OpusMtModel {
         self.dir.join("shared_vocabulary.json")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model folder in the temp folder, removed when dropped.
+    struct Scratch {
+        store: ModelStore,
+    }
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("livecap-store-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            Self { store: ModelStore::new(Some(root)).unwrap() }
+        }
+
+        fn root(&self) -> &Path {
+            self.store.root()
+        }
+
+        /// Saves a list of published Opus-MT models, as `refresh_catalog` would.
+        fn publish(&self, pairs: &[&str]) {
+            let file = |n: &str| format!(r#"{{"name": "{n}", "bytes": 10, "sha256": "{}"}}"#, "ab".repeat(32));
+            let files = OPUS_FILES.map(file).join(",");
+            let models: Vec<String> = pairs
+                .iter()
+                .map(|name| {
+                    let Ok(Model::OpusMt(p)) = name.parse() else { panic!("{name} is not an Opus-MT model") };
+                    format!(r#"{{"size": "{}", "from": "{}", "to": "{}", "files": [{files}]}}"#, p.size.name(), p.from, p.to)
+                })
+                .collect();
+            fs::write(self.root().join(CATALOG_FILE), format!(r#"{{"format": 1, "models": [{}]}}"#, models.join(","))).unwrap();
+        }
+
+        /// Writes an Opus-MT model's files, or all but the last.
+        fn install_opus(&self, name: &str, complete: bool) {
+            let dir = self.root().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let files = if complete { &OPUS_FILES[..] } else { &OPUS_FILES[..OPUS_FILES.len() - 1] };
+            for f in files {
+                fs::write(dir.join(f), b"").unwrap();
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.root());
+        }
+    }
+
+    fn lang(code: &str) -> Lang {
+        code.parse().unwrap()
+    }
+
+    fn error(result: Result<OpusMtModel>) -> String {
+        match result {
+            Ok(m) => panic!("{} was found", m.dir().display()),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// Most pairs have no big model: asking for big then uses base.
+    #[test]
+    fn opus_mt_falls_back_to_the_size_that_exists() {
+        let s = Scratch::new("fallback");
+        s.publish(&["opus-mt-en-af"]);
+        s.install_opus("opus-mt-en-af", true);
+        let model = s.store.opus_mt_preferring(OpusSize::Big, &lang("en"), &lang("af")).unwrap();
+        assert_eq!(model.dir(), s.root().join("opus-mt-en-af"));
+        // Asked for by size, it is not there, and the message says which one is.
+        let e = error(s.store.opus_mt(OpusSize::Big, &lang("en"), &lang("af")));
+        assert!(e.contains("there is no big Opus-MT model") && e.contains("opus-mt-en-af, is installed"), "{e}");
+    }
+
+    /// A size that is published but not installed is reported, not swapped.
+    #[test]
+    fn opus_mt_keeps_a_published_size_that_is_missing() {
+        let s = Scratch::new("published");
+        s.publish(&["opus-mt-en-es", "opus-mt-tc-big-en-es"]);
+        s.install_opus("opus-mt-en-es", true);
+        let e = error(s.store.opus_mt_preferring(OpusSize::Big, &lang("en"), &lang("es")));
+        assert!(e.contains("livecap models add opus-mt-tc-big-en-es"), "{e}");
+    }
+
+    /// Without a saved list nothing can be ruled out, so nothing is swapped.
+    #[test]
+    fn opus_mt_without_a_list_does_not_guess() {
+        let s = Scratch::new("unlisted");
+        s.install_opus("opus-mt-en-af", true);
+        let e = error(s.store.opus_mt_preferring(OpusSize::Big, &lang("en"), &lang("af")));
+        assert!(e.contains("opus-mt-tc-big-en-af is not installed"), "{e}");
+    }
+
+    #[test]
+    fn missing_opus_models_suggest_only_what_exists() {
+        let s = Scratch::new("missing");
+        s.publish(&["opus-mt-en-de"]);
+        let e = error(s.store.opus_mt(OpusSize::Big, &lang("en"), &lang("de")));
+        assert!(e.contains("the base one can be added with `livecap models add opus-mt-en-de`"), "{e}");
+        let e = error(s.store.opus_mt(OpusSize::Base, &lang("en"), &lang("de")));
+        assert!(e.contains("run `livecap models add opus-mt-en-de`"), "{e}");
+        let e = error(s.store.opus_mt(OpusSize::Base, &lang("en"), &lang("af")));
+        assert_eq!(e, "no Opus-MT model translates en into af");
+    }
+
+    /// Only complete models count; other folders are ignored.
+    #[test]
+    fn installed_models_are_found_by_their_files() {
+        let s = Scratch::new("installed");
+        assert!(s.store.installed_models().is_empty());
+        s.install_opus("opus-mt-en-fr", true);
+        s.install_opus("opus-mt-tc-big-en-de", true);
+        s.install_opus("opus-mt-en-it", false);
+        fs::create_dir_all(s.root().join("not-a-model")).unwrap();
+        fs::create_dir_all(s.root().join(GEMMA_DIR)).unwrap();
+        fs::write(s.root().join(GEMMA_DIR).join(GEMMA_FILE), b"").unwrap();
+        let mut expected: Vec<Model> = ["opus-mt-en-fr", "opus-mt-tc-big-en-de", "translategemma"].map(|n| n.parse().unwrap()).into();
+        expected.sort();
+        assert_eq!(s.store.installed_models(), expected);
+        assert!(!s.store.is_installed(&"opus-mt-en-it".parse().unwrap()));
+    }
+
+    /// Removing a model also clears its unfinished download and the staging
+    /// folder around it.
+    #[test]
+    fn removing_a_model_leaves_nothing_behind() {
+        let s = Scratch::new("remove");
+        let model: Model = "opus-mt-en-fr".parse().unwrap();
+        s.install_opus("opus-mt-en-fr", true);
+        let staging = download::staging(s.root(), &model.to_string());
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join("model.bin"), b"half").unwrap();
+        s.store.remove(&model).unwrap();
+        assert!(!s.store.is_installed(&model));
+        assert!(!s.root().join("opus-mt-en-fr").exists());
+        assert!(!staging.parent().unwrap().exists(), "the staging folder is left");
+        // Removing what is not there is not an error.
+        s.store.remove(&model).unwrap();
+    }
+
+    #[test]
+    fn a_saved_list_that_does_not_read_gives_the_fixed_models() {
+        let s = Scratch::new("catalog");
+        fs::write(s.root().join(CATALOG_FILE), "not json").unwrap();
+        let names: Vec<String> = s.store.catalog().offers().iter().map(|o| o.model.to_string()).collect();
+        let fixed: Vec<String> = Catalog::fixed().offers().iter().map(|o| o.model.to_string()).collect();
+        assert_eq!(names, fixed);
+    }
+}

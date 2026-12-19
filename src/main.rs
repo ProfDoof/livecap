@@ -310,8 +310,14 @@ fn main() -> std::process::ExitCode {
 /// refused before a terminal command; `--models-dir` is for every command
 /// and may go before or after it.
 fn parse_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Cli {
+    try_parse_cli(args).unwrap_or_else(|e| e.exit())
+}
+
+/// [`parse_cli`], returning the error (or the help and version text) instead
+/// of printing it and exiting.
+fn try_parse_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Cli, clap::Error> {
     use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
-    let mut matches = Cli::command().get_matches_from(args);
+    let mut matches = Cli::command().try_get_matches_from(args)?;
     if let Some((name, _)) = matches.subcommand()
         && name != "gui"
     {
@@ -320,15 +326,13 @@ fn parse_cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Cli {
             .map(|id| id.as_str().to_owned())
             .find(|id| id != "models_dir" && matches.value_source(id) == Some(ValueSource::CommandLine));
         if let Some(id) = window_only {
-            Cli::command()
-                .error(
-                    clap::error::ErrorKind::ArgumentConflict,
-                    format!("--{} is for the caption window; it cannot be used with `{name}`", id.replace('_', "-")),
-                )
-                .exit();
+            return Err(Cli::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                format!("--{} is for the caption window; it cannot be used with `{name}`", id.replace('_', "-")),
+            ));
         }
     }
-    Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|e| e.exit())
+    Cli::from_arg_matches_mut(&mut matches)
 }
 
 /// Runs a terminal command and exits.
@@ -891,5 +895,82 @@ mod tests {
         assert_eq!(again.min_silence.get(), tuning.min_silence.get());
         assert_eq!(again.max_speech.get(), tuning.max_speech.get());
         assert_eq!(again.partial_every.get(), tuning.partial_every.get());
+    }
+
+    fn parse(line: &str) -> Result<Cli, clap::Error> {
+        try_parse_cli(std::iter::once("livecap").chain(line.split_whitespace()).map(Into::into))
+    }
+
+    fn refused(line: &str) -> clap::error::ErrorKind {
+        match parse(line) {
+            Ok(_) => panic!("`{line}` was accepted"),
+            Err(e) => e.kind(),
+        }
+    }
+
+    /// clap's own checks of the definitions: names, conflicts, defaults.
+    #[test]
+    fn the_command_line_is_well_formed() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    /// `--models-dir` is for every command, before or after it.
+    #[test]
+    fn the_models_folder_goes_before_or_after_the_command() {
+        for line in
+            ["--models-dir D models list", "models --models-dir D list", "models list --models-dir D", "models add speech --models-dir D"]
+        {
+            let cli = parse(line).unwrap_or_else(|e| panic!("`{line}`: {e}"));
+            assert_eq!(cli.models_dir, Some(PathBuf::from("D")), "`{line}`");
+            assert!(matches!(cli.command, Some(Command::Cli(CliCommand::Models(_)))), "`{line}`");
+        }
+        assert!(parse("--models-dir D").unwrap().command.is_none());
+    }
+
+    /// The window's options open the window, alone or with `gui`, and are
+    /// refused before a terminal command.
+    #[test]
+    fn window_options_are_only_for_the_window() {
+        let cli = parse("--to fr,de --from es").unwrap();
+        assert!(cli.command.is_none());
+        let to: Vec<String> = cli.gui.translate.to.iter().map(ToString::to_string).collect();
+        assert_eq!(to, ["fr", "de"]);
+        assert!(matches!(parse("gui --to fr").unwrap().command, Some(Command::Gui(_))));
+        assert_eq!(refused("--to fr models list"), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(refused("--play x.wav devices"), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn models_add_needs_models_or_packs() {
+        assert_eq!(refused("models add"), clap::error::ErrorKind::MissingRequiredArgument);
+        let Some(Command::Cli(CliCommand::Models(ModelsCommand::Add { models, pack, non_commercial }))) =
+            parse("models add --pack es,fr").unwrap().command
+        else {
+            panic!("not models add");
+        };
+        assert!(models.is_empty() && !non_commercial);
+        assert_eq!(pack.iter().map(ToString::to_string).collect::<Vec<_>>(), ["es", "fr"]);
+        assert_eq!(refused("models add no-such-model"), clap::error::ErrorKind::ValueValidation);
+        assert_eq!(refused("models remove"), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn speak_takes_a_microphone_or_a_file_not_both() {
+        assert!(parse("speak --to es --output BlackHole --mic USB").is_ok());
+        assert!(parse("speak --to es --output BlackHole --file x.wav").is_ok());
+        assert_eq!(refused("speak --to es --output BlackHole --mic USB --file x.wav"), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(refused("speak --output BlackHole"), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn phrases_are_at_least_a_second() {
+        assert!(parse("file x.wav --max-phrase-secs 1").is_ok());
+        assert!(parse("file x.wav --max-phrase-secs 12.5").is_ok());
+        for bad in ["0.5", "0", "soon"] {
+            assert_eq!(refused(&format!("file x.wav --max-phrase-secs {bad}")), clap::error::ErrorKind::ValueValidation, "{bad}");
+        }
+        // clap reads a negative number as a flag, so it never reaches the check.
+        assert_eq!(refused("file x.wav --max-phrase-secs -1"), clap::error::ErrorKind::UnknownArgument);
     }
 }
