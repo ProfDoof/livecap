@@ -341,6 +341,15 @@ impl Default for Look {
     }
 }
 
+impl Look {
+    /// The background's alpha. The opacity comes from saved settings, so it
+    /// is clamped rather than trusted to be 0 to 1.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 0..=255 first")]
+    fn alpha(&self) -> u8 {
+        (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+}
+
 /// A session that has been started and not yet reported that it stopped.
 struct Active {
     updates: Receiver<Update>,
@@ -1446,7 +1455,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let alpha = (self.look.opacity * 255.0).round() as u8;
+        let alpha = self.look.alpha();
         let background = Color32::from_black_alpha(alpha);
 
         if let Some(mut setup) = self.setup.take() {
@@ -1940,22 +1949,20 @@ mod windows {
             Look::Muted => [0xd9, 0x77, 0x06, 0xff],
         };
         let line: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
-        let size = ICON_SIZE as i32;
-        let mut pixels = vec![0u8; (size * size * 4) as usize];
-        for y in 0..size {
-            for x in 0..size {
-                let in_bubble = rounded_rect(x, y, (1, 3, 30, 23), 5);
-                // The tail, under the bubble's left side.
-                let in_tail = (23..30).contains(&y) && x >= 7 && x <= 7 + (29 - y);
-                let in_line = ((10..13).contains(&y) && (7..25).contains(&x)) || ((15..18).contains(&y) && (7..19).contains(&x));
-                let colour = match (in_bubble || in_tail, in_line) {
-                    (true, true) => line,
-                    (true, false) => fill,
-                    (false, _) => continue,
-                };
-                let at = ((y * size + x) * 4) as usize;
-                pixels[at..at + 4].copy_from_slice(&colour);
-            }
+        let mut pixels = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
+        // The shapes are drawn in signed coordinates (rounded_rect), row by row.
+        let size = ICON_SIZE.cast_signed();
+        let coordinates = (0..size).flat_map(|y| (0..size).map(move |x| (x, y)));
+        for ((x, y), pixel) in coordinates.zip(pixels.as_chunks_mut::<4>().0) {
+            let in_bubble = rounded_rect(x, y, (1, 3, 30, 23), 5);
+            // The tail, under the bubble's left side.
+            let in_tail = (23..30).contains(&y) && x >= 7 && x <= 7 + (29 - y);
+            let in_line = ((10..13).contains(&y) && (7..25).contains(&x)) || ((15..18).contains(&y) && (7..19).contains(&x));
+            *pixel = match (in_bubble || in_tail, in_line) {
+                (true, true) => line,
+                (true, false) => fill,
+                (false, _) => continue,
+            };
         }
         pixels
     }

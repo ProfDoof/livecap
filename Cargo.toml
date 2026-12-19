@@ -126,3 +126,13 @@ installer-mode = "currentUser"
 undocumented_unsafe_blocks = "warn"
 dbg_macro = "warn"
 todo = "warn"
+# Number conversions that could silently cut, wrap or drop the sign of a
+# value. Use `T::try_from`, `From`, `cast_signed`/`cast_unsigned` (when the
+# bit pattern is meant), or an `#[expect(..., reason = "...")]` on a small
+# function where `as` is right (a clamped float to an integer saturates).
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+cast_lossless = "warn"
+# Not cast_precision_loss: every integer-to-float conversion here is for a
+# duration, a ratio or a size on screen, far below where f32 or f64 rounds.

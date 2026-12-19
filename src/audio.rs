@@ -14,6 +14,17 @@ use sherpa_onnx::LinearResampler;
 /// The sample rate every model in the pipeline expects.
 pub const MODEL_RATE: u32 = 16_000;
 
+/// [`MODEL_RATE`] as sherpa-onnx takes it.
+pub const MODEL_RATE_I32: i32 = MODEL_RATE.cast_signed();
+const _: () = assert!(MODEL_RATE <= i32::MAX.cast_unsigned(), "MODEL_RATE must fit in an i32");
+
+/// How many samples at [`MODEL_RATE`] last `d`, rounded down. Exact, unlike
+/// going through seconds as a float, which can land just under a whole sample.
+pub fn samples_in(d: Duration) -> usize {
+    let n = d.as_nanos() * u128::from(MODEL_RATE) / 1_000_000_000;
+    usize::try_from(n).unwrap_or(usize::MAX)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SampleRate(NonZeroU32);
 
@@ -104,7 +115,7 @@ impl Conditioner {
         } else {
             let from = i32::try_from(format.rate.hz()).context("device sample rate out of range")?;
             Some(
-                LinearResampler::create(from, MODEL_RATE as i32)
+                LinearResampler::create(from, MODEL_RATE_I32)
                     .with_context(|| format!("could not resample {} Hz to {MODEL_RATE} Hz", format.rate.hz()))?,
             )
         };
@@ -142,6 +153,17 @@ impl Conditioner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_in_is_exact_and_rounds_down() {
+        for (ms, samples) in [(0, 0), (300, 4_800), (400, 6_400), (2_000, 32_000), (29_000, 464_000)] {
+            assert_eq!(samples_in(Duration::from_millis(ms)), samples, "{ms} ms");
+        }
+        // One sample lasts 62.5 µs.
+        assert_eq!(samples_in(Duration::from_nanos(62_499)), 0);
+        assert_eq!(samples_in(Duration::from_nanos(62_500)), 1);
+        assert_eq!(samples_in(Duration::MAX), usize::MAX, "saturates");
+    }
 
     fn format(hz: u32, ch: u16) -> DeviceFormat {
         DeviceFormat { rate: SampleRate::new(hz).unwrap(), channels: Channels::new(ch).unwrap() }

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 
-use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
+use crate::audio::{MODEL_RATE, ModelAudio, StreamPos, samples_in};
 use crate::caption::{Caption, Final, Text};
 use crate::session::Event;
 use crate::translate::{Lang, Translation};
@@ -68,10 +68,6 @@ struct Kept {
 struct Line {
     caption: Final,
     translations: BTreeMap<Lang, Result<Text, String>>,
-}
-
-fn samples_in(d: Duration) -> usize {
-    (d.as_secs_f64() * f64::from(MODEL_RATE)) as usize
 }
 
 impl Kept {
@@ -207,9 +203,15 @@ fn write_wav(file: fs::File, samples: &[f32]) -> io::Result<()> {
     out.write_all(b"data")?;
     out.write_all(&data_len.to_le_bytes())?;
     for &s in samples {
-        out.write_all(&((s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16).to_le_bytes())?;
+        out.write_all(&pcm16(s).to_le_bytes())?;
     }
     out.flush()
+}
+
+/// A sample as 16-bit PCM: clipped to full scale, then rounded toward zero.
+#[expect(clippy::cast_possible_truncation, reason = "clamped to ±32767 first; a float `as` an integer saturates anyway")]
+fn pcm16(s: f32) -> i16 {
+    (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
 }
 
 #[cfg(test)]
@@ -241,7 +243,7 @@ mod tests {
         recent.push(&audio(2));
         let wav = recent.save(&dir).unwrap();
         let read = sherpa_onnx::Wave::read(&wav.to_string_lossy()).unwrap();
-        assert_eq!(read.sample_rate(), MODEL_RATE as i32);
+        assert_eq!(read.sample_rate(), crate::audio::MODEL_RATE_I32);
         assert_eq!(read.samples().len(), 2 * MODEL_RATE as usize);
         assert!((read.samples()[0] - 0.25).abs() < 1e-3);
         let txt = fs::read_to_string(wav.with_extension("txt")).unwrap();

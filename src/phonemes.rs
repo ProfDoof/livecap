@@ -82,7 +82,7 @@ impl Phonemizer {
             }
             // Without DONT_EXIT, espeak-ng calls exit(1) when it cannot load
             // its data, ending the whole app rather than failing this voice.
-            let options = sys::espeakINITIALIZE_DONT_EXIT as i32;
+            let options = sys::espeakINITIALIZE_DONT_EXIT.cast_signed();
             // SAFETY: the lock is held, and `data` outlives the call.
             let rate = unsafe { sys::espeak_Initialize(sys::espeak_AUDIO_OUTPUT_AUDIO_OUTPUT_SYNCHRONOUS, 0, data.as_ptr(), options) };
             if rate <= 0 {
@@ -108,7 +108,9 @@ impl Phonemizer {
         while !next.is_null() {
             // SAFETY: the lock is held, `next` points into `text`, and the
             // result is copied before the next call reuses its buffer.
-            let clause = unsafe { sys::espeak_TextToPhonemes(&mut next, sys::espeakCHARS_UTF8 as i32, sys::espeakPHONEMES_IPA as i32) };
+            let clause = unsafe {
+                sys::espeak_TextToPhonemes(&mut next, sys::espeakCHARS_UTF8.cast_signed(), sys::espeakPHONEMES_IPA.cast_signed())
+            };
             if clause.is_null() {
                 break;
             }

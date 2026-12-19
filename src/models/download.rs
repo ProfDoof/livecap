@@ -105,8 +105,14 @@ impl Speedometer {
     fn speed(&self) -> Option<u64> {
         let (&(start, from), &(end, to)) = (self.samples.front()?, self.samples.back()?);
         let span = end.duration_since(start);
-        (span >= SPEED_MIN_SPAN).then(|| ((to - from) as f64 / span.as_secs_f64()) as u64)
+        (span >= SPEED_MIN_SPAN).then(|| bytes_per_sec(to - from, span))
     }
+}
+
+/// Speed, rounded down. Only shown, so a float's precision is plenty.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "never negative; a float `as` an integer saturates")]
+fn bytes_per_sec(bytes: u64, span: Duration) -> u64 {
+    (bytes as f64 / span.as_secs_f64()) as u64
 }
 
 /// The error an install returns when it was cancelled.

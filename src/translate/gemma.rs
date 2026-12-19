@@ -118,7 +118,7 @@ impl Gemma {
 
         let mut batch = LlamaBatch::new(prefix.len(), 1);
         for (pos, &token) in prefix.iter().enumerate() {
-            batch.add(token, pos as i32, &[0], false)?;
+            batch.add(token, position(pos)?, &[0], false)?;
         }
         ctx.decode(&mut batch).context("could not process the TranslateGemma prompt")?;
         Ok(Self { ctx, loaded, sampler: LlamaSampler::greedy(), prefix_len: prefix.len(), suffix })
@@ -142,17 +142,17 @@ impl Translator for Gemma {
         }
 
         // Drop the previous translation from the cache, keeping the prompt start.
-        self.ctx.clear_kv_cache_seq(Some(0), Some(self.prefix_len as u32), None)?;
+        self.ctx.clear_kv_cache_seq(Some(0), Some(u32::try_from(self.prefix_len).context("prompt too long")?), None)?;
 
         let mut batch = LlamaBatch::new(input.len(), 1);
         let last = input.len() - 1;
         for (i, &token) in input.iter().enumerate() {
-            batch.add(token, (self.prefix_len + i) as i32, &[0], i == last)?;
+            batch.add(token, position(self.prefix_len + i)?, &[0], i == last)?;
         }
         self.ctx.decode(&mut batch)?;
 
         let mut out = Vec::new();
-        for pos in (used as i32..).take(max_new) {
+        for pos in (position(used)?..).take(max_new) {
             let token = self.sampler.sample(&self.ctx, batch.n_tokens() - 1);
             if vocab.is_eog(token) {
                 break;
@@ -164,6 +164,12 @@ impl Translator for Gemma {
         }
         Ok(Text::new(String::from_utf8_lossy(&out).trim()))
     }
+}
+
+/// A token's position, as llama.cpp takes it. Positions stay under
+/// `CONTEXT_TOKENS`, so this only fails if that is broken.
+fn position(i: usize) -> Result<i32> {
+    i32::try_from(i).context("token position out of range")
 }
 
 #[cfg(test)]

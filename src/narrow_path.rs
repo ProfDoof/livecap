@@ -20,9 +20,10 @@ pub fn narrow_safe(path: &Path) -> PathBuf {
         return path.to_owned();
     }
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let mut buf = vec![0u16; 1024];
+    const LEN: u32 = 1024;
+    let mut buf = vec![0u16; LEN as usize];
     // SAFETY: `wide` is NUL-terminated, and `buf` is valid for the length given.
-    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), LEN) } as usize;
     if n == 0 || n >= buf.len() {
         return path.to_owned();
     }
