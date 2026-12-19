@@ -134,7 +134,14 @@ pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress:
     // The file is left in place: deleting it would let one process lock the
     // deleted file while another locks a new one. Not truncated, which on
     // Windows fails while another process holds the lock.
-    let lock_path = lock_path(root, &offer.model.to_string());
+    let _lock = lock(root, &offer.model.to_string(), "already being downloaded by another livecap")?;
+    fetch_and_install(root, &staging, offer, cancel, progress)
+}
+
+/// Locks `offer_name`'s downloads, for as long as the file returned is
+/// open; `busy` says why that failed when another livecap holds it.
+pub(super) fn lock(root: &Path, offer_name: &str, busy: &str) -> Result<fs::File> {
+    let lock_path = lock_path(root, offer_name);
     let lock = OpenOptions::new()
         .create(true)
         .write(true)
@@ -142,11 +149,10 @@ pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress:
         .open(&lock_path)
         .with_context(|| format!("could not create {}", lock_path.display()))?;
     match lock.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => bail!("{} is already being downloaded by another livecap", offer.model),
-        Err(fs::TryLockError::Error(e)) => return Err(e).context("could not lock the download"),
+        Ok(()) => Ok(lock),
+        Err(fs::TryLockError::WouldBlock) => bail!("{offer_name} is {busy}"),
+        Err(fs::TryLockError::Error(e)) => Err(e).context("could not lock the download"),
     }
-    fetch_and_install(root, &staging, offer, cancel, progress)
 }
 
 /// The file an install of `offer_name` holds locked while it runs.
@@ -479,7 +485,15 @@ mod tests {
         other.lock().unwrap();
         let err = install(&root, &offer, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
         assert!(err.to_string().contains("already being downloaded"), "{err:#}");
+        // Nor can it be removed meanwhile.
+        let store = super::super::ModelStore::new(Some(root.clone())).unwrap();
+        let err = store.remove(&offer.model).unwrap_err();
+        assert!(err.to_string().contains("being downloaded"), "{err:#}");
         drop(other);
+        // Once it is not, removing it takes its lock file and the empty
+        // staging folder with it.
+        store.remove(&offer.model).unwrap();
+        assert!(!path.exists() && !path.parent().unwrap().exists());
         fs::remove_dir_all(&root).unwrap();
     }
 
