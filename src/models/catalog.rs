@@ -344,6 +344,11 @@ impl RawOpus {
             "big" => OpusSize::Big,
             _ => return None,
         };
+        // A code with a subtag, such as pt-BR, would make a name
+        // (opus-mt-en-pt-BR) the model name parser cannot split.
+        if self.from.contains('-') || self.to.contains('-') {
+            return None;
+        }
         let pair = OpusPair { from: self.from.parse().ok()?, to: self.to.parse().ok()?, size };
         let folder = pair.folder();
         if self.files.len() != OPUS_FILES.len() {
@@ -490,12 +495,14 @@ mod tests {
                 {{"size": "big", "from": "en", "to": "fr", "files": [{}]}},
                 {{"size": "base", "from": "en", "to": "de", "files": [{}]}},
                 {{"size": "huge", "from": "en", "to": "es", "files": [{}]}},
-                {{"size": "base", "from": "en", "to": "it", "files": [{}]}}
+                {{"size": "base", "from": "en", "to": "it", "files": [{}]}},
+                {{"size": "base", "from": "en", "to": "pt-BR", "files": [{}]}}
             ]}}"#,
             good.join(","),
             renamed.join(","),
             good.join(","),
             good[1..].join(","),
+            good.join(","),
         );
         let catalog = Catalog::with_opus_mt(&json).unwrap();
         let names: Vec<_> =

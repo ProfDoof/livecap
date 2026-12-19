@@ -2,9 +2,10 @@
 // Accessibility > Spoken Content voices). build.rs compiles this into the
 // static library; src/speak/apple.rs calls it.
 //
-// Speaking blocks the calling thread, running its run loop until the voice
-// has finished, so the synthesizer's callbacks arrive whichever thread
-// delivers them. Rust calls it from its own worker threads.
+// Speaking blocks the calling thread on a semaphore until the voice has
+// finished: AVSpeechSynthesizer writes into memory on its own queue, and the
+// worker thread's run loop has no sources, so running it would only spin.
+// Rust calls it from its own worker threads.
 
 import AVFoundation
 import Foundation

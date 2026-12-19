@@ -129,6 +129,24 @@ pub(super) fn staging(root: &Path, offer_name: &str) -> PathBuf {
 pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
     let staging = staging(root, &offer.model.to_string());
     fs::create_dir_all(&staging).with_context(|| format!("could not create {}", staging.display()))?;
+    // Another livecap (the window and `livecap models add`, say) writing the
+    // same staging files would spoil both downloads.
+    let lock_path = root.join(".staging").join(format!("{}.lock", offer.model));
+    let lock = File::create(&lock_path).with_context(|| format!("could not create {}", lock_path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => bail!("{} is already being downloaded by another livecap", offer.model),
+        Err(fs::TryLockError::Error(e)) => return Err(e).context("could not lock the download"),
+    }
+    let installed = fetch_and_install(root, &staging, offer, cancel, progress);
+    drop(lock);
+    let _ = fs::remove_file(&lock_path);
+    // And the folder holding staging folders, once nothing else is staged.
+    let _ = staging.parent().map(fs::remove_dir);
+    installed
+}
+
+fn fetch_and_install(root: &Path, staging: &Path, offer: &Offer, cancel: &AtomicBool, progress: &mut dyn FnMut(Progress)) -> Result<()> {
     let agent = agent();
     let mut before = 0;
     let mut speedometer = Speedometer::default();
@@ -152,15 +170,29 @@ pub(super) fn install(root: &Path, offer: &Offer, cancel: &AtomicBool, progress:
         before += part.bytes;
     }
     for entry in offer.model.entries() {
-        let installed = root.join(&entry);
-        remove(&installed)?;
-        fs::rename(staging.join(&entry), &installed)
+        replace(&staging.join(&entry), &root.join(&entry), &staging.join(format!(".old-{entry}")))
             .with_context(|| format!("could not move {entry} into {}", root.display()))?;
     }
-    let _ = fs::remove_dir_all(&staging);
-    // And the folder holding staging folders, once nothing else is staged.
-    let _ = staging.parent().map(fs::remove_dir);
+    let _ = fs::remove_dir_all(staging);
     Ok(())
+}
+
+/// Puts `new` in place of `installed`, moving the old copy to `aside` first,
+/// so a move that fails leaves the old copy where it was.
+fn replace(new: &Path, installed: &Path, aside: &Path) -> Result<()> {
+    remove(aside)?;
+    let had_old = match fs::rename(installed, aside) {
+        Ok(()) => true,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e).context(format!("could not move the old {} aside", installed.display())),
+    };
+    if let Err(e) = fs::rename(new, installed) {
+        if had_old {
+            let _ = fs::rename(aside, installed);
+        }
+        return Err(e.into());
+    }
+    remove(aside)
 }
 
 /// Deletes a file or folder; one that is not there is not an error.
@@ -332,19 +364,33 @@ enum Stop {
 }
 
 /// One request: appends what it receives, from where the file ends, until
-/// the body ends or the request's budget runs out.
+/// the body ends, the part is complete, or the request's budget runs out.
 fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Meter, buf: &mut [u8]) -> Result<(), Stop> {
     let mut request = agent.get(&part.url).config().timeout_recv_body(Some(REQUEST_BUDGET)).build();
     if meter.read > 0 {
         request = request.header("Range", format!("bytes={}-", meter.read));
     }
-    let response = request.call().map_err(|e| Stop::Retry(e.into()))?;
-    if meter.read > 0 && response.status().as_u16() != 206 {
-        // The server sent the whole file again: start over.
-        meter.restart();
-        empty(file).map_err(|e| Stop::Fatal(e.into()))?;
+    let response = request.call().map_err(|e| match e {
+        // Asking again will not change the answer, from a URL pinned to a commit.
+        ureq::Error::StatusCode(status) if gives_up(status) => Stop::Fatal(e.into()),
+        e => Stop::Retry(e.into()),
+    })?;
+    if meter.read > 0 {
+        if response.status().as_u16() != 206 {
+            // The server sent the whole file again: start over.
+            meter.restart();
+            empty(file).map_err(|e| Stop::Fatal(e.into()))?;
+        } else {
+            let range = response.headers().get("content-range").and_then(|v| v.to_str().ok());
+            let start = range.and_then(range_start);
+            if start != Some(meter.read) {
+                return Err(Stop::Retry(anyhow::anyhow!("asked for bytes from {}, got {range:?}", meter.read)));
+            }
+        }
     }
-    let mut body = response.into_body().into_reader();
+    // Never more than the part: a server that keeps sending is cut off
+    // here, not after it has filled the disk for the rest of the budget.
+    let mut body = response.into_body().into_reader().take(part.bytes - meter.read);
     loop {
         let n = meter.receiving(&mut body).read(buf).map_err(|e| Stop::Retry(e.into()))?;
         if n == 0 {
@@ -352,6 +398,17 @@ fn fetch_from(agent: &ureq::Agent, part: &Part, file: &mut File, meter: &mut Met
         }
         file.write_all(&buf[..n]).map_err(|e| Stop::Fatal(anyhow::Error::from(e).context("could not save the download")))?;
     }
+}
+
+/// Whether an HTTP status means the file will not come by asking again: any
+/// 4xx but a timeout (408) or too many requests (429).
+fn gives_up(status: u16) -> bool {
+    (400..500).contains(&status) && status != 408 && status != 429
+}
+
+/// Where a `Content-Range` such as `bytes 100-199/200` starts.
+fn range_start(range: &str) -> Option<u64> {
+    range.strip_prefix("bytes ")?.split('-').next()?.parse().ok()
 }
 
 /// Downloads a .tar.bz2 archive, resumably like any file, then unpacks it
@@ -401,6 +458,42 @@ mod tests {
         drop(file);
         assert_eq!(fs::read(&dest).unwrap(), b"x");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_replaced_model_is_never_left_missing() {
+        let dir = std::env::temp_dir().join(format!("livecap-replace-{}", std::process::id()));
+        let (new, installed, aside) = (dir.join("new"), dir.join("installed"), dir.join("aside"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&installed, b"old").unwrap();
+        // The new copy is missing, so moving it in fails: the old one stays.
+        assert!(replace(&new, &installed, &aside).is_err());
+        assert_eq!(fs::read(&installed).unwrap(), b"old");
+        // Replaced, and nothing left aside.
+        fs::write(&new, b"new").unwrap();
+        replace(&new, &installed, &aside).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"new");
+        assert!(!aside.exists() && !new.exists());
+        // Nothing installed before is fine too.
+        fs::remove_file(&installed).unwrap();
+        fs::write(&new, b"first").unwrap();
+        replace(&new, &installed, &aside).unwrap();
+        assert_eq!(fs::read(&installed).unwrap(), b"first");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_some_answers_are_worth_asking_again() {
+        for status in [404, 403, 410, 416] {
+            assert!(gives_up(status), "{status}");
+        }
+        for status in [408, 429, 500, 503] {
+            assert!(!gives_up(status), "{status}");
+        }
+        assert_eq!(range_start("bytes 100-199/200"), Some(100));
+        assert_eq!(range_start("bytes 0-0/*"), Some(0));
+        assert_eq!(range_start("bytes */200"), None);
+        assert_eq!(range_start("100-199"), None);
     }
 
     #[test]

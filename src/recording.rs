@@ -21,6 +21,18 @@ use crate::caption::{Caption, Final, Text};
 use crate::session::Event;
 use crate::translate::{Lang, Translation};
 
+/// The local time's offset from UTC, read at startup.
+static LOCAL_OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+
+/// Reads the local time's offset from UTC, for naming recordings. Call it
+/// before starting any thread: on macOS and Linux the `time` crate will not
+/// read it once there are several, and recordings would be named in UTC.
+pub fn note_local_offset() {
+    if let Ok(offset) = time::UtcOffset::current_local_offset() {
+        let _ = LOCAL_OFFSET.set(offset);
+    }
+}
+
 /// How much audio is kept.
 pub const KEEP: Duration = Duration::from_secs(60);
 
@@ -99,7 +111,7 @@ impl Recent {
     }
 
     /// Writes the kept audio and captions into `dir`, named by the local
-    /// time, and returns the WAV file's path.
+    /// time (as of [`note_local_offset`]), and returns the WAV file's path.
     pub fn save(&self, dir: &Path) -> Result<PathBuf> {
         let (samples, start, text) = {
             let kept = self.kept.lock().unwrap();
@@ -110,7 +122,7 @@ impl Recent {
             (samples, kept.start(), self.describe(&kept))
         };
         fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
-        let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+        let now = time::OffsetDateTime::now_utc().to_offset(*LOCAL_OFFSET.get().unwrap_or(&time::UtcOffset::UTC));
         let stamp = now.format(time::macros::format_description!("[year]-[month]-[day]_[hour]-[minute]-[second]"))?;
         let when = now.format(time::macros::format_description!(
             "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]"
