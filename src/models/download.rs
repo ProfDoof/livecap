@@ -27,6 +27,9 @@ use super::catalog::{Offer, Part, Sha256, Unpack};
 const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 /// Requests in a row that may deliver nothing before the download gives up.
 const MAX_FRUITLESS: u32 = 5;
+/// The wait after a request that delivered nothing, times how many in a row
+/// did. Short in tests, which make servers fail on purpose.
+const RETRY_PAUSE: Duration = if cfg!(test) { Duration::from_millis(5) } else { Duration::from_secs(1) };
 
 /// How far back the download speed is measured. Long enough to smooth out
 /// bursts, short enough to follow a connection that speeds up or slows down.
@@ -339,7 +342,7 @@ fn fetch_file(agent: &ureq::Agent, part: &Part, dest: &Path, meter: &mut Meter) 
             Ok(()) if fruitless + 1 >= MAX_FRUITLESS => bail!("the server stopped sending"),
             _ => {
                 fruitless += 1;
-                std::thread::sleep(Duration::from_secs(u64::from(fruitless)));
+                std::thread::sleep(RETRY_PAUSE * fruitless);
             }
         }
     }
@@ -566,5 +569,383 @@ mod tests {
         assert_eq!(p(0, 9_000_000, Some(2_500_000)).pace().as_deref(), Some("2.5 MB/s, 4 s left"));
         assert_eq!(p(0, 2_000_000_000, Some(400_000)).pace().as_deref(), Some("400 kB/s, 1 h 24 min left"));
         assert_eq!(p(0, 100, Some(0)).pace().as_deref(), Some("0 kB/s"));
+    }
+
+    /// An HTTP server on localhost for the download tests, answering each
+    /// request as the test says.
+    mod server {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        /// One request: its path, and where its `Range` asked to start.
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Request {
+            pub path: String,
+            pub from: Option<u64>,
+        }
+
+        pub struct Reply {
+            pub status: u16,
+            pub headers: Vec<(String, String)>,
+            pub body: Vec<u8>,
+            /// The Content-Length sent, if not the body's: more than the
+            /// body makes a connection that drops partway.
+            pub claimed: Option<usize>,
+        }
+
+        impl Reply {
+            /// A server that honours ranges.
+            pub fn ranged(data: &[u8], from: Option<u64>) -> Self {
+                match from {
+                    Some(start) => {
+                        let start = start as usize;
+                        let range = format!("bytes {start}-{}/{}", data.len() - 1, data.len());
+                        Self { status: 206, headers: vec![("Content-Range".into(), range)], body: data[start..].to_vec(), claimed: None }
+                    }
+                    None => Self::whole(data),
+                }
+            }
+
+            /// The whole file, whatever was asked for.
+            pub fn whole(data: &[u8]) -> Self {
+                Self { status: 200, headers: vec![], body: data.to_vec(), claimed: None }
+            }
+
+            pub fn status(status: u16) -> Self {
+                Self { status, headers: vec![], body: vec![], claimed: None }
+            }
+        }
+
+        pub struct Server {
+            pub url: String,
+            requests: Arc<Mutex<Vec<Request>>>,
+        }
+
+        impl Server {
+            /// Serves on a free port; `respond` gets each request and how many
+            /// came before it. The thread lives as long as the test process.
+            pub fn start(respond: impl Fn(&Request, usize) -> Reply + Send + 'static) -> Self {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                let requests = Arc::new(Mutex::new(Vec::new()));
+                let seen = Arc::clone(&requests);
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(mut stream) = stream else { continue };
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        reader.read_line(&mut line).unwrap();
+                        let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                        let mut from = None;
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                                break;
+                            }
+                            if let Some((name, value)) = line.trim_end().split_once(':')
+                                && name.eq_ignore_ascii_case("range")
+                            {
+                                from = value.trim().strip_prefix("bytes=").and_then(|r| r.strip_suffix('-')).and_then(|n| n.parse().ok());
+                            }
+                        }
+                        let request = Request { path, from };
+                        let n = {
+                            let mut seen = seen.lock().unwrap();
+                            seen.push(request.clone());
+                            seen.len() - 1
+                        };
+                        let reply = respond(&request, n);
+                        let mut head = format!(
+                            "HTTP/1.1 {} X\r\nContent-Length: {}\r\nConnection: close\r\n",
+                            reply.status,
+                            reply.claimed.unwrap_or(reply.body.len())
+                        );
+                        for (name, value) in &reply.headers {
+                            head.push_str(&format!("{name}: {value}\r\n"));
+                        }
+                        head.push_str("\r\n");
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&reply.body);
+                        let _ = stream.flush();
+                        // Dropping the stream closes the connection.
+                    }
+                });
+                Self { url, requests }
+            }
+
+            pub fn requests(&self) -> Vec<Request> {
+                self.requests.lock().unwrap().clone()
+            }
+        }
+    }
+
+    use crate::models::catalog::{Model, Offer};
+    use crate::models::{Licence, WhisperSize};
+    use server::{Reply, Request, Server};
+
+    /// A model folder in the temp folder, removed when dropped.
+    struct Root(PathBuf);
+
+    impl Root {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("livecap-download-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sha(data: &[u8]) -> Sha256 {
+        Sha256(sha2::Sha256::digest(data).into())
+    }
+
+    /// Bytes that differ along their length, so a misplaced range shows.
+    fn data(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i * 7 % 251) as u8).collect()
+    }
+
+    const MODEL: &str = "opus-mt-en-fr";
+
+    /// An Opus-MT model of one file, `model.bin`, served at `url`.
+    fn offer(url: &str, expected: &[u8]) -> Offer {
+        let part = Part {
+            url: format!("{url}/{MODEL}/model.bin"),
+            bytes: expected.len() as u64,
+            sha256: sha(expected),
+            unpack: Unpack::File(PathBuf::from(MODEL).join("model.bin")),
+        };
+        Offer { model: MODEL.parse().unwrap(), bytes: part.bytes, licence: Licence::Mit, base: None, parts: vec![part] }
+    }
+
+    fn run(root: &Root, offer: &Offer) -> Result<Vec<Progress>> {
+        let mut reports = Vec::new();
+        install(&root.0, offer, &AtomicBool::new(false), &mut |p| reports.push(p)).map(|()| reports)
+    }
+
+    fn installed(root: &Root) -> Vec<u8> {
+        fs::read(root.0.join(MODEL).join("model.bin")).unwrap()
+    }
+
+    /// Where a stopped download of `MODEL` waits in staging.
+    fn staged(root: &Root) -> PathBuf {
+        staging(&root.0, MODEL).join(MODEL).join("model.bin")
+    }
+
+    fn froms(server: &Server) -> Vec<Option<u64>> {
+        server.requests().iter().map(|r| r.from).collect()
+    }
+
+    #[test]
+    fn a_download_is_checked_and_moved_into_place() {
+        let (root, file) = (Root::new("fresh"), data(3 << 20));
+        let served = file.clone();
+        let server = Server::start(move |r, _| Reply::ranged(&served, r.from));
+        let reports = run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+        assert_eq!(server.requests(), [Request { path: format!("/{MODEL}/model.bin"), from: None }]);
+        // Progress about once a megabyte, ending complete.
+        assert!(reports.len() >= 3, "{reports:?}");
+        assert_eq!(reports.last().map(|p| (p.done, p.total)), Some((file.len() as u64, file.len() as u64)));
+        assert!(!root.0.join(".staging").join(MODEL).exists(), "staging is left");
+    }
+
+    #[test]
+    fn a_stopped_download_continues_where_it_stopped() {
+        let (root, file) = (Root::new("resume"), data(100_000));
+        fs::create_dir_all(staged(&root).parent().unwrap()).unwrap();
+        fs::write(staged(&root), &file[..40_000]).unwrap();
+        let served = file.clone();
+        let server = Server::start(move |r, _| Reply::ranged(&served, r.from));
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+        assert_eq!(froms(&server), [Some(40_000)]);
+    }
+
+    #[test]
+    fn a_server_that_ignores_the_range_is_read_from_the_start() {
+        let (root, file) = (Root::new("norange"), data(100_000));
+        fs::create_dir_all(staged(&root).parent().unwrap()).unwrap();
+        fs::write(staged(&root), &file[..40_000]).unwrap();
+        let served = file.clone();
+        let server = Server::start(move |_, _| Reply::whole(&served));
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+        assert_eq!(froms(&server), [Some(40_000)]);
+    }
+
+    #[test]
+    fn a_connection_that_drops_is_picked_up_by_another_request() {
+        let (root, file) = (Root::new("drop"), data(100_000));
+        let served = file.clone();
+        let server = Server::start(move |r, n| match n {
+            // Promises the whole file, sends a third, and hangs up.
+            0 => Reply { claimed: Some(served.len()), ..Reply::ranged(&served[..30_000], None) },
+            _ => Reply::ranged(&served, r.from),
+        });
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+        assert_eq!(froms(&server), [None, Some(30_000)]);
+    }
+
+    #[test]
+    fn a_range_from_the_wrong_place_is_asked_for_again() {
+        let (root, file) = (Root::new("badrange"), data(100_000));
+        fs::create_dir_all(staged(&root).parent().unwrap()).unwrap();
+        fs::write(staged(&root), &file[..40_000]).unwrap();
+        let served = file.clone();
+        let server = Server::start(move |r, n| match n {
+            0 => Reply::ranged(&served, Some(10_000)),
+            _ => Reply::ranged(&served, r.from),
+        });
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+        assert_eq!(froms(&server), [Some(40_000), Some(40_000)]);
+    }
+
+    /// A damaged file is refused, deleted, and not installed.
+    #[test]
+    fn a_damaged_download_is_refused_and_deleted() {
+        let (root, file) = (Root::new("damaged"), data(100_000));
+        let mut damaged = file.clone();
+        damaged[50_000] ^= 1;
+        let server = Server::start(move |r, _| Reply::ranged(&damaged, r.from));
+        let err = run(&root, &offer(&server.url, &file)).unwrap_err();
+        assert!(format!("{err:#}").contains("the download is damaged"), "{err:#}");
+        assert!(!staged(&root).exists(), "the damaged file is kept");
+        assert!(!root.0.join(MODEL).exists(), "the damaged model is installed");
+    }
+
+    /// A server that sends more than the file is cut off at its size.
+    #[test]
+    fn a_server_that_sends_too_much_is_cut_off() {
+        let (root, file) = (Root::new("toomuch"), data(100_000));
+        let mut longer = file.clone();
+        longer.extend(data(50_000));
+        let server = Server::start(move |_, _| Reply::whole(&longer));
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+    }
+
+    #[test]
+    fn a_missing_file_is_not_asked_for_again() {
+        let (root, file) = (Root::new("missing"), data(1_000));
+        let server = Server::start(|_, _| Reply::status(404));
+        let err = run(&root, &offer(&server.url, &file)).unwrap_err();
+        assert!(format!("{err:#}").contains("404"), "{err:#}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
+    fn a_failing_server_is_given_up_on_after_five_tries() {
+        let (root, file) = (Root::new("failing"), data(1_000));
+        let server = Server::start(|_, _| Reply::status(503));
+        let err = run(&root, &offer(&server.url, &file)).unwrap_err();
+        assert!(format!("{err:#}").contains("503"), "{err:#}");
+        assert_eq!(server.requests().len(), MAX_FRUITLESS as usize);
+    }
+
+    /// A file already complete in staging is checked, not fetched again;
+    /// one of the right size but wrong contents is fetched from the start.
+    #[test]
+    fn a_complete_staged_file_is_checked_before_fetching() {
+        let (root, file) = (Root::new("staged"), data(100_000));
+        let served = file.clone();
+        let server = Server::start(move |r, _| Reply::ranged(&served, r.from));
+        fs::create_dir_all(staged(&root).parent().unwrap()).unwrap();
+        fs::write(staged(&root), &file).unwrap();
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert!(server.requests().is_empty());
+        assert_eq!(installed(&root), file);
+
+        let mut wrong = file.clone();
+        wrong[0] ^= 1;
+        fs::create_dir_all(staged(&root).parent().unwrap()).unwrap();
+        fs::write(staged(&root), &wrong).unwrap();
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(froms(&server), [None]);
+        assert_eq!(installed(&root), file);
+    }
+
+    /// Cancelling stops the download and keeps what came, for next time.
+    #[test]
+    fn a_cancelled_download_keeps_what_came() {
+        let (root, file) = (Root::new("cancel"), data(3 << 20));
+        let served = file.clone();
+        let server = Server::start(move |r, _| Reply::ranged(&served, r.from));
+        let cancel = AtomicBool::new(false);
+        let err = install(&root.0, &offer(&server.url, &file), &cancel, &mut |_| cancel.store(true, Ordering::Relaxed)).unwrap_err();
+        assert!(err.is::<Cancelled>(), "{err:#}");
+        let kept = fs::metadata(staged(&root)).unwrap().len();
+        assert!(kept >= 1 << 20 && kept < file.len() as u64, "{kept} bytes kept");
+        assert!(!root.0.join(MODEL).exists());
+        // Installing again continues from there.
+        run(&root, &offer(&server.url, &file)).unwrap();
+        assert_eq!(installed(&root), file);
+        assert_eq!(froms(&server).last(), Some(&Some(kept)));
+    }
+
+    /// A .tar.bz2 of `entries`, each a path and its contents.
+    fn tar_bz2(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast()));
+        for (path, contents) in entries {
+            let mut header = tar::Header::new_gnu();
+            // Written by hand, so a path tar's own checks would refuse can be made.
+            let name = &mut header.as_old_mut().name;
+            name[..path.len()].copy_from_slice(path.as_bytes());
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder.append(&header, *contents).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn archive_offer(url: &str, archive: &[u8]) -> Offer {
+        let part =
+            Part { url: format!("{url}/whisper-turbo.tar.bz2"), bytes: archive.len() as u64, sha256: sha(archive), unpack: Unpack::TarBz2 };
+        Offer { model: Model::Whisper(WhisperSize::Turbo), bytes: part.bytes, licence: Licence::Mit, base: None, parts: vec![part] }
+    }
+
+    #[test]
+    fn an_archive_is_unpacked_into_place() {
+        let root = Root::new("archive");
+        let archive = tar_bz2(&[("whisper-turbo/turbo-tokens.txt", b"tokens"), ("whisper-turbo/silero_vad.onnx", b"vad")]);
+        let served = archive.clone();
+        let server = Server::start(move |r, _| Reply::ranged(&served, r.from));
+        run(&root, &archive_offer(&server.url, &archive)).unwrap();
+        assert_eq!(fs::read(root.0.join("whisper-turbo").join("turbo-tokens.txt")).unwrap(), b"tokens");
+        assert_eq!(fs::read(root.0.join("whisper-turbo").join("silero_vad.onnx")).unwrap(), b"vad");
+        assert!(!root.0.join(".staging").join("whisper-turbo").exists(), "staging is left");
+    }
+
+    /// Entries that climb out of the folder are never written outside it.
+    #[test]
+    fn an_archive_cannot_write_outside_the_model_folder() {
+        let root = Root::new("hostile");
+        let outside = root.0.join("outside.txt");
+        let escape = root.0.parent().unwrap().join(format!("livecap-escaped-{}.txt", std::process::id()));
+        let escape_name = escape.file_name().unwrap().to_str().unwrap();
+        // From the unpacking folder, .staging/whisper-turbo/.unpacking: three
+        // levels up is the model folder, four is outside it.
+        let up3 = "../../../outside.txt".to_owned();
+        let up4 = format!("../../../../{escape_name}");
+        let archive = tar_bz2(&[("whisper-turbo/ok.txt", b"ok"), (&up3, b"escaped"), (&up4, b"escaped")]);
+        let served = archive.clone();
+        let server = Server::start(move |r, _| Reply::ranged(&served, r.from));
+        let result = run(&root, &archive_offer(&server.url, &archive));
+        let escaped = (outside.exists(), escape.exists());
+        let _ = fs::remove_file(&escape);
+        assert_eq!(escaped, (false, false), "an entry escaped; install gave {result:?}");
+        // The tar crate skips such entries and unpacks the rest.
+        result.unwrap();
+        assert_eq!(fs::read(root.0.join("whisper-turbo").join("ok.txt")).unwrap(), b"ok");
     }
 }
