@@ -6,7 +6,6 @@
 
 use std::ffi::{CStr, CString, c_void};
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
@@ -110,7 +109,7 @@ impl Phonemizer {
             // SAFETY: the lock is held, `next` points into `text`, and the
             // result is copied before the next call reuses its buffer.
             let clause = unsafe { sys::espeak_TextToPhonemes(&mut next, sys::espeakCHARS_UTF8 as i32, sys::espeakPHONEMES_IPA as i32) };
-            if clause == ptr::null() {
+            if clause.is_null() {
                 break;
             }
             // SAFETY: espeak-ng returns a NUL-terminated string.

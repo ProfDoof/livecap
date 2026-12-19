@@ -72,6 +72,10 @@ Everything runs offline once models are downloaded.
   skipped the check fails ("SHERPA_ONNX_ARCHIVE_DIR does not contain expected
   archive"). The libraries ship in the installers. Update the file with
   sherpa-onnx.
+- **Clippy** must pass with `cargo clippy --release --all-targets -- -D
+  warnings`, on Windows and on macOS, since much of the code is per
+  platform. The lints beyond Clippy's defaults are in Cargo.toml's
+  `[lints.clippy]`: every `unsafe` block needs a `// SAFETY:` comment.
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
   SentencePiece bundle different protobuf versions, which clash when both are
   static. build.rs adds an `@executable_path` rpath for the dylibs.

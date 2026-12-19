@@ -121,8 +121,6 @@ impl Gemma {
             batch.add(token, pos as i32, &[0], false)?;
         }
         ctx.decode(&mut batch).context("could not process the TranslateGemma prompt")?;
-
-        drop(vocab);
         Ok(Self { ctx, loaded, sampler: LlamaSampler::greedy(), prefix_len: prefix.len(), suffix })
     }
 }
@@ -154,8 +152,7 @@ impl Translator for Gemma {
         self.ctx.decode(&mut batch)?;
 
         let mut out = Vec::new();
-        let mut pos = used as i32;
-        for _ in 0..max_new {
+        for pos in (used as i32..).take(max_new) {
             let token = self.sampler.sample(&self.ctx, batch.n_tokens() - 1);
             if vocab.is_eog(token) {
                 break;
@@ -163,7 +160,6 @@ impl Translator for Gemma {
             out.extend(vocab.token_to_piece(token, false, None));
             batch.clear();
             batch.add(token, pos, &[0], true)?;
-            pos += 1;
             self.ctx.decode(&mut batch)?;
         }
         Ok(Text::new(String::from_utf8_lossy(&out).trim()))
