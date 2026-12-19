@@ -361,9 +361,81 @@ impl Default for Tuning {
     }
 }
 
-pub struct Transcriber {
-    vad: VoiceActivityDetector,
+/// A stretch of speech the voice detection found.
+struct Segment {
+    start: StreamPos,
+    samples: Vec<f32>,
+}
+
+/// Finds where speech starts and ends: Silero VAD, or a fake in tests.
+trait SpeechFinder: Send {
+    fn accept(&mut self, samples: &[f32]);
+    /// Whether someone is speaking now.
+    fn detected(&mut self) -> bool;
+    /// Takes the oldest finished stretch of speech.
+    fn take_segment(&mut self) -> Option<Segment>;
+    /// Ends the stream: speech in progress becomes a segment.
+    fn flush(&mut self);
+}
+
+struct Silero(VoiceActivityDetector);
+
+impl SpeechFinder for Silero {
+    fn accept(&mut self, samples: &[f32]) {
+        self.0.accept_waveform(samples);
+    }
+
+    fn detected(&mut self) -> bool {
+        self.0.detected()
+    }
+
+    fn take_segment(&mut self) -> Option<Segment> {
+        let segment = self.0.front()?;
+        let taken = Segment { start: StreamPos::from_samples(segment.start().max(0) as u64), samples: segment.samples().to_vec() };
+        self.0.pop();
+        Some(taken)
+    }
+
+    fn flush(&mut self) {
+        self.0.flush();
+    }
+}
+
+/// What a recognizer heard in some audio: its text, and for Parakeet each
+/// token with when it starts, in seconds.
+struct Heard {
+    text: String,
+    tokens: Vec<String>,
+    timestamps: Option<Vec<f32>>,
+}
+
+/// Turns audio into text, one decode at a time: Parakeet or Whisper through
+/// sherpa-onnx, or a fake in tests.
+trait Decoder: Send {
+    fn decode(&self, samples: &[f32]) -> Option<Heard>;
+}
+
+struct Sherpa {
     recognizer: OfflineRecognizer,
+    /// Whisper needs its token limit raised on every stream.
+    whisper: bool,
+}
+
+impl Decoder for Sherpa {
+    fn decode(&self, samples: &[f32]) -> Option<Heard> {
+        let stream = self.recognizer.create_stream();
+        if self.whisper {
+            stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
+        }
+        stream.accept_waveform(MODEL_RATE as i32, samples);
+        self.recognizer.decode(&stream);
+        stream.get_result().map(|r| Heard { text: r.text, tokens: r.tokens, timestamps: r.timestamps })
+    }
+}
+
+pub struct Transcriber {
+    vad: Box<dyn SpeechFinder>,
+    recognizer: Box<dyn Decoder>,
     /// Audio from the start of the current utterance (or the pre-roll) up to `fed`.
     pending: Vec<f32>,
     pending_start: StreamPos,
@@ -436,29 +508,39 @@ impl Transcriber {
         config.decoding_method = Some("greedy_search".into());
         let loaded = OfflineRecognizer::create(&config)
             .with_context(|| format!("could not load {name} with the {} provider", tuning.provider.name()))?;
+        let decoder = Sherpa { recognizer: loaded, whisper: matches!(recognizer, Recognizer::Whisper(_)) };
+        Ok(Self::with(Box::new(Silero(vad)), Box::new(decoder), recognizer, tuning.partial_every.get()))
+    }
 
-        Ok(Self {
+    /// A transcriber over loaded voice detection and recognition.
+    fn with(vad: Box<dyn SpeechFinder>, recognizer: Box<dyn Decoder>, kind: Recognizer, partial_every: Duration) -> Self {
+        Self {
             vad,
-            recognizer: loaded,
-            kind: recognizer,
+            recognizer,
+            kind,
             pending: Vec::new(),
             pending_start: StreamPos::default(),
             fed: StreamPos::default(),
             next_partial_at: StreamPos::default(),
             last_partial: None,
-            partial_every: tuning.partial_every.get(),
+            partial_every,
             utterance: Utterance::first(),
             context: Vec::new(),
-        })
+        }
     }
 
     pub fn push(&mut self, audio: &ModelAudio, emit: &mut impl FnMut(Caption)) {
         if audio.is_empty() {
             return;
         }
-        self.vad.accept_waveform(audio.samples());
-        self.pending.extend_from_slice(audio.samples());
-        self.fed = self.fed.advanced_by(audio.samples().len());
+        self.push_samples(audio.samples(), emit);
+    }
+
+    /// [`Self::push`], for samples known to be at the model's rate.
+    fn push_samples(&mut self, samples: &[f32], emit: &mut impl FnMut(Caption)) {
+        self.vad.accept(samples);
+        self.pending.extend_from_slice(samples);
+        self.fed = self.fed.advanced_by(samples.len());
 
         self.emit_finals(emit);
 
@@ -483,12 +565,12 @@ impl Transcriber {
     }
 
     fn emit_finals(&mut self, emit: &mut impl FnMut(Caption)) {
-        while let Some(segment) = self.vad.front() {
-            let start = StreamPos::from_samples(segment.start().max(0) as u64);
-            let end = start.advanced_by(segment.samples().len());
+        while let Some(segment) = self.vad.take_segment() {
+            let start = segment.start;
+            let end = start.advanced_by(segment.samples.len());
             let began = Instant::now();
-            let text = self.decode(segment.samples());
-            self.remember(segment.samples());
+            let text = self.decode(&segment.samples);
+            self.remember(&segment.samples);
             let waited = self.fed.as_duration().saturating_sub(end.as_duration());
             let utterance = self.utterance;
             match (text, Span::new(start, end)) {
@@ -496,7 +578,6 @@ impl Transcriber {
                 _ if self.last_partial.is_some() => emit(Caption::Ended(utterance)),
                 _ => {}
             }
-            self.vad.pop();
             self.drop_before(end);
             self.last_partial = None;
             self.utterance = self.utterance.next();
@@ -526,31 +607,20 @@ impl Transcriber {
         if let Recognizer::Whisper(_) = self.kind {
             let texts: Vec<String> = whisper_pieces(samples)
                 .into_iter()
-                .filter_map(|piece| {
-                    let stream = self.recognizer.create_stream();
-                    stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
-                    stream.accept_waveform(MODEL_RATE as i32, piece);
-                    self.recognizer.decode(&stream);
-                    stream.get_result().map(|r| r.text.trim().to_owned())
-                })
+                .filter_map(|piece| self.recognizer.decode(piece).map(|r| r.text.trim().to_owned()))
                 .filter(|text| !text.is_empty())
                 .collect();
             return Text::new(&texts.join(" "));
         }
-        let stream = self.recognizer.create_stream();
         if self.context.is_empty() {
-            stream.accept_waveform(MODEL_RATE as i32, samples);
-            self.recognizer.decode(&stream);
-            return stream.get_result().and_then(|r| Text::new(&r.text));
+            return self.recognizer.decode(samples).and_then(|r| Text::new(&r.text));
         }
         let gap = samples_in(CONTEXT_GAP);
         let mut input = Vec::with_capacity(self.context.len() + gap + samples.len());
         input.extend_from_slice(&self.context);
         input.resize(input.len() + gap, 0.0);
         input.extend_from_slice(samples);
-        stream.accept_waveform(MODEL_RATE as i32, &input);
-        self.recognizer.decode(&stream);
-        let result = stream.get_result()?;
+        let result = self.recognizer.decode(&input)?;
         let starts = result.timestamps.as_ref()?;
         let from = self.context.len() as f32 / MODEL_RATE as f32;
         // A word that began in the context continues with pieces that do
@@ -672,5 +742,355 @@ mod tests {
         let pieces = whisper_pieces(&samples);
         assert_eq!(pieces.len(), 2);
         assert!(pieces[0].len().abs_diff(pause) < 400, "cut at {}, pause at {pause}", pieces[0].len());
+    }
+
+    // The Transcriber, driven by a fake voice detection and recognizer.
+    //
+    // Audio here is made of words: each word is a stretch of one constant
+    // value, a word's number over 100, and silence is 0. The fake recognizer
+    // hears each stretch as its word, starting where the stretch starts, the
+    // way Parakeet stamps tokens. The fake voice detection is told where the
+    // speech is.
+
+    use std::sync::{Arc, Mutex};
+
+    const WORDS: [&str; 6] = ["one", "two", "three", "four", "hel+lo", "five"];
+    const RATE: usize = MODEL_RATE as usize;
+
+    fn ms(ms: u64) -> usize {
+        samples_in(Duration::from_millis(ms))
+    }
+
+    /// `word` for `len` samples.
+    fn word(word: &str, len: usize) -> Vec<f32> {
+        let n = WORDS.iter().position(|w| *w == word).expect("a known word");
+        vec![(n + 1) as f32 / 100.0; len]
+    }
+
+    fn silence(len: usize) -> Vec<f32> {
+        vec![0.0; len]
+    }
+
+    /// Where speech is: what Silero would find.
+    #[derive(Clone, Copy)]
+    struct Speech {
+        start: usize,
+        end: usize,
+        /// Whether it becomes a segment; Silero drops speech that is too short.
+        kept: bool,
+    }
+
+    /// Voice detection that knows where the speech is. Speech ends once
+    /// `silence` has passed after it, as with Silero's least silence.
+    struct FakeVad {
+        speech: Vec<Speech>,
+        silence: usize,
+        heard: Vec<f32>,
+        flushed: bool,
+    }
+
+    impl SpeechFinder for FakeVad {
+        fn accept(&mut self, samples: &[f32]) {
+            self.heard.extend_from_slice(samples);
+        }
+
+        fn detected(&mut self) -> bool {
+            let now = self.heard.len();
+            self.speech.iter().any(|s| s.start < now && now < s.end + self.silence)
+        }
+
+        fn take_segment(&mut self) -> Option<Segment> {
+            let now = self.heard.len();
+            loop {
+                let first = *self.speech.first()?;
+                let over = first.end + self.silence <= now || (self.flushed && first.start < now);
+                if !over {
+                    return None;
+                }
+                self.speech.remove(0);
+                if first.kept {
+                    let end = first.end.min(now);
+                    return Some(Segment {
+                        start: StreamPos::from_samples(first.start as u64),
+                        samples: self.heard[first.start..end].to_vec(),
+                    });
+                }
+            }
+        }
+
+        fn flush(&mut self) {
+            self.flushed = true;
+        }
+    }
+
+    /// Audio as runs of one value: (value, samples). Small to keep however
+    /// long the audio.
+    type Runs = Vec<(f32, usize)>;
+
+    fn runs(samples: &[f32]) -> Runs {
+        let mut out: Runs = Vec::new();
+        for &s in samples {
+            match out.last_mut() {
+                Some((v, n)) if *v == s => *n += 1,
+                _ => out.push((s, 1)),
+            }
+        }
+        out
+    }
+
+    fn len(runs: &Runs) -> usize {
+        runs.iter().map(|r| r.1).sum()
+    }
+
+    fn holds(runs: &Runs, word_: &str) -> bool {
+        let value = word(word_, 1)[0];
+        runs.iter().any(|r| r.0 == value)
+    }
+
+    /// Hears each stretch of a word's value as that word. "hel+lo" is two
+    /// pieces, " hel" and "lo", the second stamped 0.3 s into the word.
+    struct FakeDecoder {
+        /// Every decode's input, for the tests to look at.
+        inputs: Arc<Mutex<Vec<Runs>>>,
+    }
+
+    impl Decoder for FakeDecoder {
+        fn decode(&self, samples: &[f32]) -> Option<Heard> {
+            self.inputs.lock().unwrap().push(runs(samples));
+            let (mut tokens, mut timestamps) = (Vec::new(), Vec::new());
+            let mut i = 0;
+            while i < samples.len() {
+                let value = samples[i];
+                let len = samples[i..].iter().take_while(|&&s| s == value).count();
+                if value != 0.0 {
+                    let at = i as f32 / MODEL_RATE as f32;
+                    let word = WORDS[(value * 100.0).round() as usize - 1];
+                    match word.split_once('+') {
+                        Some((a, b)) => {
+                            tokens.extend([format!(" {a}"), b.to_owned()]);
+                            timestamps.extend([at, at + 0.3]);
+                        }
+                        None => {
+                            tokens.push(format!(" {word}"));
+                            timestamps.push(at);
+                        }
+                    }
+                }
+                i += len;
+            }
+            let text = tokens.concat();
+            Some(Heard { text, tokens, timestamps: Some(timestamps) })
+        }
+    }
+
+    struct Run {
+        transcriber: Transcriber,
+        inputs: Arc<Mutex<Vec<Runs>>>,
+        captions: Vec<Caption>,
+    }
+
+    impl Run {
+        fn new(kind: Recognizer, speech: &[Speech]) -> Self {
+            let vad = FakeVad { speech: speech.to_vec(), silence: ms(300), heard: Vec::new(), flushed: false };
+            let inputs = Arc::new(Mutex::new(Vec::new()));
+            let decoder = FakeDecoder { inputs: Arc::clone(&inputs) };
+            let transcriber = Transcriber::with(Box::new(vad), Box::new(decoder), kind, Duration::from_millis(250));
+            Self { transcriber, inputs, captions: Vec::new() }
+        }
+
+        /// Feeds `audio` in 100 ms buffers, as a live source would.
+        fn feed(&mut self, audio: &[f32]) {
+            for chunk in audio.chunks(ms(100)) {
+                let captions = &mut self.captions;
+                self.transcriber.push_samples(chunk, &mut |c| captions.push(c));
+            }
+        }
+
+        fn finish(self) -> Vec<Caption> {
+            let mut captions = self.captions;
+            self.transcriber.finish(&mut |c| captions.push(c));
+            captions
+        }
+
+        fn inputs(&self) -> Vec<Runs> {
+            self.inputs.lock().unwrap().clone()
+        }
+    }
+
+    /// Which utterance it is, counting from 0.
+    fn nth(u: Utterance) -> u64 {
+        std::iter::successors(Some(Utterance::first()), |u| Some(u.next())).position(|n| n == u).unwrap() as u64
+    }
+
+    fn finals(captions: &[Caption]) -> Vec<(u64, String)> {
+        captions
+            .iter()
+            .filter_map(|c| match c {
+                Caption::Final(f) => Some((nth(f.utterance), f.text.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn partials(captions: &[Caption]) -> Vec<(u64, String)> {
+        captions
+            .iter()
+            .filter_map(|c| match c {
+                Caption::Partial(p) => Some((nth(p.utterance), p.text.to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ended(captions: &[Caption]) -> Vec<u64> {
+        captions
+            .iter()
+            .filter_map(|c| match c {
+                Caption::Ended(u) => Some(nth(*u)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn concat(parts: &[Vec<f32>]) -> Vec<f32> {
+        parts.concat()
+    }
+
+    /// Speech gives partials while it goes on, each new text once, then a
+    /// final with the span the voice detection found.
+    #[test]
+    fn speech_gives_partials_then_a_final() {
+        let audio = concat(&[silence(RATE), word("one", RATE / 2), word("two", RATE / 2), silence(RATE)]);
+        let speech = Speech { start: RATE, end: 2 * RATE, kept: true };
+        let mut run = Run::new(Recognizer::Parakeet, &[speech]);
+        run.feed(&audio);
+        let captions = run.finish();
+        let partials = partials(&captions);
+        assert_eq!(partials.first().map(|p| p.1.as_str()), Some("one"), "{partials:?}");
+        assert_eq!(partials.last().map(|p| p.1.as_str()), Some("one two"), "{partials:?}");
+        assert!(partials.windows(2).all(|w| w[0] != w[1]), "a partial repeats: {partials:?}");
+        assert!(partials.iter().all(|p| p.0 == 0));
+        assert_eq!(finals(&captions), [(0, "one two".to_owned())]);
+        let Some(Caption::Final(f)) = captions.iter().find(|c| matches!(c, Caption::Final(_))) else { unreachable!() };
+        assert_eq!((f.span.start().samples(), f.span.length()), (RATE as u64, Duration::from_secs(1)));
+        // Found 300 ms after the speech ended.
+        assert!(f.latency >= Duration::from_millis(300), "{:?}", f.latency);
+        // Nothing follows the final: the partials stop with it.
+        assert!(matches!(captions.last(), Some(Caption::Final(_))));
+    }
+
+    /// The first partial hears 300 ms from before the speech was detected,
+    /// and nothing older.
+    #[test]
+    fn partials_start_a_little_before_the_speech() {
+        // The pre-roll reaches back into "three", 200 ms before "one" starts.
+        let audio = concat(&[word("three", RATE), silence(ms(200)), word("one", RATE), silence(RATE)]);
+        let start = RATE + ms(200);
+        let mut run = Run::new(Recognizer::Parakeet, &[Speech { start, end: start + RATE, kept: true }]);
+        run.feed(&audio);
+        let first = run.inputs().into_iter().next().expect("a partial decode");
+        let from = start - ms(300);
+        assert_eq!(first, runs(&audio[from..from + len(&first)]), "the first partial does not start 300 ms before the speech");
+        assert!(len(&first) >= ms(400), "partials wait for 400 ms of audio");
+        assert_eq!(partials(&run.captions).first().map(|p| p.1.as_str()), Some("three one"));
+    }
+
+    /// Speech too short to keep, after partials, is ended; without partials
+    /// nothing is said. Either way the next speech is a new utterance.
+    #[test]
+    fn speech_too_short_for_a_final_is_ended() {
+        let audio = concat(&[silence(RATE), word("one", ms(300)), silence(2 * RATE), word("two", RATE), silence(RATE)]);
+        let short = Speech { start: RATE, end: RATE + ms(300), kept: false };
+        let start = 3 * RATE + ms(300);
+        let mut run = Run::new(Recognizer::Parakeet, &[short, Speech { start, end: start + RATE, kept: true }]);
+        run.feed(&audio);
+        let captions = run.finish();
+        assert_eq!(partials(&captions).first(), Some(&(0, "one".to_owned())));
+        assert_eq!(ended(&captions), [0]);
+        assert_eq!(finals(&captions), [(1, "two".to_owned())]);
+    }
+
+    /// A segment that decodes to nothing is ended if partials showed
+    /// something, and silently skipped otherwise.
+    #[test]
+    fn speech_that_decodes_to_nothing_shows_nothing() {
+        let audio = concat(&[silence(4 * RATE)]);
+        let mut run = Run::new(Recognizer::Parakeet, &[Speech { start: RATE, end: 2 * RATE, kept: true }]);
+        run.feed(&audio);
+        let captions = run.finish();
+        assert!(captions.is_empty(), "{captions:?}");
+    }
+
+    /// Parakeet hears each phrase after up to 2 s of the speech before it,
+    /// with 400 ms of silence between, and keeps only the new phrase's words.
+    #[test]
+    fn parakeet_hears_each_phrase_after_the_last_two_seconds() {
+        let first = concat(&[word("one", RATE * 3 / 2), word("two", RATE * 3 / 2)]);
+        let audio = concat(&[first.clone(), silence(RATE), word("three", RATE), silence(RATE)]);
+        let speech = [Speech { start: 0, end: 3 * RATE, kept: true }, Speech { start: 4 * RATE, end: 5 * RATE, kept: true }];
+        let mut run = Run::new(Recognizer::Parakeet, &speech);
+        run.feed(&audio);
+        let inputs = run.inputs();
+        let captions = run.finish();
+        assert_eq!(finals(&captions), [(0, "one two".to_owned()), (1, "three".to_owned())]);
+        // The second final's decode: the first phrase's last 2 s, the gap, then the phrase.
+        let expected = concat(&[first[first.len() - ms(2000)..].to_vec(), silence(ms(400)), word("three", RATE)]);
+        assert_eq!(inputs.last(), Some(&runs(&expected)));
+    }
+
+    /// A word that began in the context is dropped whole, even its pieces
+    /// stamped after the context ends.
+    #[test]
+    fn words_begun_in_the_context_are_dropped_whole() {
+        // "hel+lo" ends the first phrase; its "lo" is stamped 0.3 s after it starts.
+        let audio = concat(&[word("one", RATE), word("hel+lo", ms(200)), silence(RATE), word("two", RATE), silence(RATE)]);
+        let second = 2 * RATE + ms(200);
+        let speech = [Speech { start: 0, end: RATE + ms(200), kept: true }, Speech { start: second, end: second + RATE, kept: true }];
+        let mut run = Run::new(Recognizer::Parakeet, &speech);
+        run.feed(&audio);
+        assert_eq!(finals(&run.finish()), [(0, "one hello".to_owned()), (1, "two".to_owned())]);
+    }
+
+    /// Whisper is told the language instead: no context, and phrases longer
+    /// than its window are decoded in pieces whose texts are joined.
+    #[test]
+    fn whisper_gets_no_context_and_long_phrases_in_pieces() {
+        // 40.2 s, with a pause in the middle where the cut goes.
+        let long = concat(&[word("one", 20 * RATE), silence(ms(200)), word("two", 20 * RATE)]);
+        let end = 2 * RATE + long.len();
+        let audio = concat(&[word("three", RATE), silence(RATE), long, silence(RATE)]);
+        let speech = [Speech { start: 0, end: RATE, kept: true }, Speech { start: 2 * RATE, end, kept: true }];
+        let mut run = Run::new(Recognizer::Whisper(WhisperSize::Turbo), &speech);
+        run.feed(&audio);
+        let inputs = run.inputs();
+        let captions = run.finish();
+        assert_eq!(finals(&captions), [(0, "three".to_owned()), (1, "one two".to_owned())]);
+        assert!(inputs.iter().all(|i| len(i) <= samples_in(WHISPER_WINDOW)), "a decode longer than Whisper's window");
+        assert!(!inputs.iter().any(|i| holds(i, "three") && holds(i, "one")), "Whisper got context");
+    }
+
+    /// Ending the stream turns speech still going on into a final.
+    #[test]
+    fn finishing_makes_speech_in_progress_final() {
+        let audio = concat(&[silence(RATE), word("four", RATE)]);
+        let mut run = Run::new(Recognizer::Parakeet, &[Speech { start: RATE, end: 10 * RATE, kept: true }]);
+        run.feed(&audio);
+        assert!(finals(&run.captions).is_empty());
+        assert_eq!(finals(&run.finish()), [(0, "four".to_owned())]);
+    }
+
+    /// After a final, partials of the next phrase hear none of it, even
+    /// when the next phrase is already under way as the final comes.
+    #[test]
+    fn a_new_phrase_starts_clean() {
+        let audio = concat(&[word("one", RATE), silence(ms(250)), word("two", RATE), silence(RATE)]);
+        let second = RATE + ms(250);
+        let speech = [Speech { start: 0, end: RATE, kept: true }, Speech { start: second, end: second + RATE, kept: true }];
+        let mut run = Run::new(Recognizer::Parakeet, &speech);
+        run.feed(&audio);
+        let captions = run.finish();
+        let second_partials: Vec<_> = partials(&captions).into_iter().filter(|p| p.0 == 1).collect();
+        assert!(!second_partials.is_empty());
+        assert!(second_partials.iter().all(|p| !p.1.contains("one")), "{second_partials:?}");
     }
 }
