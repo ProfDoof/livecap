@@ -89,7 +89,8 @@ Everything runs offline once models are downloaded.
   Whisper is told the spoken language, so it skips Parakeet's earlier-speech
   workaround. It decodes at most 30 s, and the VAD does not cut a phrase at
   `--max-phrase-secs` (it only makes it easier to end), so longer audio goes
-  to it in equal pieces under 29 s. Only turbo and large-v3 know Cantonese:
+  to it in pieces under 29 s, each cut at the quietest moment within a
+  second of an even split. Only turbo and large-v3 know Cantonese:
   sherpa-onnx ends the whole process on a language the model does not know,
   so `whisper_codes` must never offer one. On
   Windows, turbo finishes a phrase 0.4-1.3 s after it ends, against
