@@ -46,19 +46,65 @@ jobs:
       # Pinned to a commit, with the tag it was read from.
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
-          # The script names its own dependencies (PEP 723), so the cache
-          # follows it rather than a requirements file.
-          cache-dependency-glob: tools/publish_opus_mt.py
+          # The script names its own dependencies (PEP 723), locked in
+          # tools/publish_opus_mt.py.lock, which the cache follows.
+          cache-dependency-glob: tools/publish_opus_mt.py*
 
+      # --locked: the packages are exactly those in the lock, which was
+      # resolved by hand (uv lock --script tools/publish_opus_mt.py).
       - name: List new and changed models
-        run: uv run tools/publish_opus_mt.py check "$HF_REPO"
+        run: uv run --locked tools/publish_opus_mt.py check "$HF_REPO"
 
       - name: Convert them
         if: inputs.upload
-        run: uv run tools/publish_opus_mt.py convert --changed "$HF_REPO" --jobs 2
+        run: uv run --locked tools/publish_opus_mt.py convert --changed "$HF_REPO" --jobs 2
+
+      # Markers in hidden folders (.sources, .skipped) say which source
+      # commit each model came from; the upload writes them into the catalog.
+      - name: Keep the converted models for the upload job
+        if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opus-mt-ct2
+          path: target/opus-mt-ct2
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  # The token is only ever in this job, which runs nothing but the upload,
+  # with huggingface_hub and its dependencies pinned by hash: none of the
+  # converter's packages (PyTorch, transformers, CTranslate2), and no
+  # checkpoint from Helsinki-NLP, run beside it.
+  upload:
+    needs: rebuild
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          git fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: opus-mt-ct2
+          path: target/opus-mt-ct2
+
+      - name: Install the uploader's packages
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv --require-hashes -r tools/publish_opus_mt-upload.txt
 
       - name: Upload
-        if: inputs.upload
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: uv run tools/publish_opus_mt.py upload "$HF_REPO"
+        run: .venv/bin/python tools/publish_opus_mt.py upload "$HF_REPO"

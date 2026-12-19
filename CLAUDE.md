@@ -114,7 +114,11 @@ while speech recognition is not installed.
 - `uv run tools/publish_opus_mt.py convert`, then `upload
   ProfDoof101/livecap-opus-mt-ct2`, rebuilds and republishes them.
   Conversions must run in separate processes; threads break PyTorch's model
-  loading.
+  loading. The script's packages are locked in `tools/publish_opus_mt.py.lock`
+  (`uv lock --script tools/publish_opus_mt.py` after changing them), and the
+  workflow runs it with `--locked`. Its upload is a job of its own, the only
+  one with `HF_TOKEN`, installing nothing but `tools/publish_opus_mt-upload.txt`
+  (huggingface_hub, by hash; the file says how to rewrite it).
 - When Helsinki-NLP updates models: `check <repo>` lists those new or changed
   since they were published, `convert --changed <repo>` converts only those,
   and `upload` merges them into the published catalog. `catalog.json` records
