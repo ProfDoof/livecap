@@ -38,7 +38,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 const RELEASE: &str = "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/tts-models";
-const PIPER: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/main";
+/// Piper's voice list and model cards are read at one commit, the latest when
+/// the tool runs, so each voice's evidence names the card it was judged by.
+const PIPER_REPO: &str = "rhasspy/piper-voices";
 const OUT: &str = "data/piper-voices.toml";
 const REVIEWED: &str = "tools/voice-catalog/reviewed.toml";
 const RELEASE_FILES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
@@ -395,7 +397,16 @@ fn hex(bytes: &[u8]) -> String {
 fn catalog() -> Result<()> {
     let sherpa = sherpa_voices()?;
     eprintln!("{} Piper voices in the sherpa-onnx release", sherpa.len());
-    let piper: BTreeMap<String, PiperVoice> = serde_json::from_str(&get(&format!("{PIPER}/voices.json"))?)?;
+    #[derive(Deserialize)]
+    struct HfModel {
+        sha: String,
+    }
+    let commit = serde_json::from_str::<HfModel>(&get(&format!("https://huggingface.co/api/models/{PIPER_REPO}"))?)?.sha;
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("Hugging Face gave {PIPER_REPO} a commit that is not one: {commit:?}");
+    }
+    let piper_files = format!("https://huggingface.co/{PIPER_REPO}/resolve/{commit}");
+    let piper: BTreeMap<String, PiperVoice> = serde_json::from_str(&get(&format!("{piper_files}/voices.json"))?)?;
     let reviewed: Reviewed = toml::from_str(&std::fs::read_to_string(REVIEWED)?)?;
     let reviewed: BTreeMap<_, _> = reviewed.voice.into_iter().map(|v| (v.id.clone(), v)).collect();
 
@@ -405,7 +416,7 @@ fn catalog() -> Result<()> {
         .filter(|id| !reviewed.contains_key(*id))
         .filter_map(|id| {
             let card = piper.get(id)?.files.keys().find(|f| f.ends_with("/MODEL_CARD"))?;
-            Some((id.clone(), format!("{PIPER}/{card}")))
+            Some((id.clone(), format!("{piper_files}/{card}")))
         })
         .collect();
     let mut cards = BTreeMap::new();

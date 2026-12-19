@@ -60,12 +60,15 @@ import os
 import re
 import shutil
 import sys
+import time
 from pathlib import Path
 
 from huggingface_hub import HfApi, hf_hub_download, scan_cache_dir
-from huggingface_hub.errors import EntryNotFoundError, RepositoryNotFoundError, RevisionNotFoundError
+from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError, RepositoryNotFoundError, RevisionNotFoundError
 
 OUT = Path(__file__).resolve().parent.parent / "target" / "opus-mt-ct2"
+# convert's exit status when some models failed and the rest were converted.
+FAILED_CONVERSIONS = 3
 FILES = ["model.bin", "config.json", "shared_vocabulary.json", "source.spm", "target.spm"]
 # The files of a Helsinki-NLP repo that a conversion reads; a change to any
 # other (the model card, TensorFlow weights) leaves the conversion as it was.
@@ -95,6 +98,36 @@ TARGET_TOKENS = {
 }
 
 
+def patiently(call, *args, **kwargs):
+    """Calls the Hub, waiting and asking again while it answers 429 Too Many
+    Requests: checking every model takes hundreds of requests, more than the
+    Hub allows a runner's IP address at once without a token."""
+    for wait in (30, 60, 120, 240, 300, 300, None):
+        try:
+            return call(*args, **kwargs)
+        except HfHubHTTPError as e:
+            response = getattr(e, "response", None)
+            if wait is None or response is None or response.status_code != 429:
+                raise
+            after = response.headers.get("Retry-After", "")
+            wait = max(wait, int(after)) if after.isdigit() else wait
+            print(f"The Hub is rate limiting; trying again in {wait} s", file=sys.stderr, flush=True)
+            time.sleep(wait)
+
+
+class Hub:
+    """HfApi, with every call made patiently."""
+
+    def __init__(self):
+        self.api = HfApi()
+
+    def __getattr__(self, name):
+        call = getattr(self.api, name)
+        # Some calls page through their results lazily: read them all inside
+        # the retry, so a 429 on a later page is retried too.
+        return lambda *args, **kwargs: patiently(lambda: list(call(*args, **kwargs)))
+
+
 def single(code: str) -> bool:
     return re.fullmatch(r"[a-z]{2,3}", code) is not None and code not in GROUPS | ODD
 
@@ -102,7 +135,7 @@ def single(code: str) -> bool:
 def wanted() -> dict[tuple[str, str, str], str]:
     """(size, from, to) for every pair to publish, with its repo's latest commit."""
     pairs = {}
-    for m in HfApi().list_models(author="Helsinki-NLP", search="opus-mt", expand=["sha"]):
+    for m in Hub().list_models(author="Helsinki-NLP", search="opus-mt", expand=["sha"]):
         name = m.id.split("/", 1)[1]
         for prefix, size in PREFIXES.items():
             rest = name.removeprefix(prefix + "-")
@@ -158,9 +191,19 @@ def convert_one(size: str, a: str, b: str, sha: str) -> str:
     staging.parent.mkdir(parents=True, exist_ok=True)
     repo = f"Helsinki-NLP/{name}"
     try:
-        ctranslate2.converters.TransformersConverter(
-            repo, copy_files=["source.spm", "target.spm"], revision=sha
-        ).convert(str(staging), quantization="int8", force=True)
+        # Downloading the checkpoint can be rate limited too (429), and the
+        # error reaches here wrapped by transformers, so only its text says so.
+        for wait in (60, 120, 240, 300, None):
+            try:
+                ctranslate2.converters.TransformersConverter(
+                    repo, copy_files=["source.spm", "target.spm"], revision=sha
+                ).convert(str(staging), quantization="int8", force=True)
+                break
+            except Exception as e:
+                if wait is None or "429" not in str(e):
+                    raise
+                print(f"{name}: the Hub is rate limiting; trying again in {wait} s", file=sys.stderr, flush=True)
+                time.sleep(wait)
         if not steerable(staging / "shared_vocabulary.json", b):
             skipped.parent.mkdir(parents=True, exist_ok=True)
             skipped.write_text(sha + "\n")
@@ -203,13 +246,13 @@ def drop_from_cache(repo: str) -> None:
 def published(repo: str) -> dict:
     """The repo's catalog.json, or an empty one before the first upload."""
     try:
-        path = hf_hub_download(repo, "catalog.json", repo_type="model")
+        path = patiently(hf_hub_download, repo, "catalog.json", repo_type="model")
     except (EntryNotFoundError, RepositoryNotFoundError):
         return {"format": 1, "models": []}
     return json.loads(Path(path).read_text())
 
 
-def source_files(api: HfApi, repo: str, revision: str) -> dict[str, str]:
+def source_files(api: Hub, repo: str, revision: str) -> dict[str, str]:
     """The blob ID of each file a conversion reads, at `revision`."""
     files = [f for f in api.list_repo_files(repo, revision=revision) if f in SOURCE_FILES]
     if not files:
@@ -228,7 +271,7 @@ def plan(repo: str) -> list[tuple[str, tuple[str, str, str], str, str]]:
       changed since);
     - "same": the catalog records the latest commit.
     """
-    api = HfApi()
+    api = Hub()
     cat = published(repo)
     models = {folder(m["size"], m["from"], m["to"]): m for m in cat["models"]}
     skipped = {s["name"]: s.get("source") for s in cat.get("skipped", [])}
@@ -283,7 +326,11 @@ def plan(repo: str) -> list[tuple[str, tuple[str, str, str], str, str]]:
 
 
 def check(args) -> None:
-    steps = plan(args.repo)
+    report(plan(args.repo))
+
+
+def report(steps) -> None:
+    """Prints what plan() found, and on GitHub Actions puts it on the run's page."""
     counts = {}
     lines = []
     for what, pair, sha, why in steps:
@@ -300,9 +347,11 @@ def check(args) -> None:
                 f.write("```\n" + "\n".join(lines) + "\n```\n")
 
 
-def convert(args) -> None:
+def convert(args) -> int | None:
     if args.changed:
         steps = plan(args.changed)
+        # Shown here too, so a run that converts need not ask the Hub twice.
+        report(steps)
         pairs = {pair: sha for what, pair, sha, _ in steps if what in ("new", "changed")}
         # Commits to record without converting.
         for what, pair, sha, _ in steps:
@@ -322,9 +371,20 @@ def convert(args) -> None:
     sizes, froms, tos = zip(*pairs)
     # Processes, not threads: PyTorch's model loading sets process-wide state
     # (the "meta" default device), so conversions in threads break each other.
+    failed = []
     with cf.ProcessPoolExecutor(args.jobs) as pool:
         for i, line in enumerate(pool.map(convert_one, sizes, froms, tos, pairs.values()), 1):
             print(f"[{i}/{len(pairs)}] {line}", flush=True)
+            if line.startswith("FAIL"):
+                failed.append(line)
+    if failed:
+        # The models that did convert are kept, to be uploaded; the run still
+        # fails, so nobody takes it for complete.
+        print(f"{len(failed)} of {len(pairs)} models failed to convert", file=sys.stderr)
+        if out := os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(out, "a") as f:
+                f.write(f"### {len(failed)} failed to convert\n\n```\n" + "\n".join(failed) + "\n```\n")
+        return FAILED_CONVERSIONS
 
 
 def sha256(path: Path) -> str:
@@ -428,7 +488,7 @@ def main() -> None:
     u.add_argument("repo", help="such as yourname/livecap-opus-mt-ct2")
     u.set_defaults(run=upload)
     args = p.parse_args()
-    args.run(args)
+    return args.run(args)
 
 
 if __name__ == "__main__":

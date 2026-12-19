@@ -2,6 +2,11 @@
 # linker does not warn that its objects target a newer macOS than the binary.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "15.0"
+# The prebuilt sherpa-onnx libraries, checked against their SHA-256 by
+# tools/sherpa-onnx-archives.sh (macOS) or tools/windows-env.ps1 (Windows),
+# which put them here. sherpa-onnx-sys's build script takes them from here
+# instead of downloading them unchecked, and fails if they are not here.
+SHERPA_ONNX_ARCHIVE_DIR = { value = ".sherpa-onnx", relative = true }
 
 # CTranslate2 (ct2rs) is always built against the static C runtime (/MT), so
 # every other C and C++ library must be too, or linking fails with

@@ -144,6 +144,10 @@ fn play_file(path: &std::path::Path, pace: Pace) -> Result<(Capture, DeviceStrea
         // sherpa-onnx's reader returns the first channel only.
         channels: Channels::new(1).expect("1 is not 0"),
     };
+    // It is sent in hundredths of a second.
+    if format.rate.hz() < 100 {
+        bail!("{} has a sample rate of {} Hz, too low for speech", path.display(), format.rate.hz());
+    }
     let samples = wave.samples().to_vec();
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = bounded(QUEUE_CAPACITY);

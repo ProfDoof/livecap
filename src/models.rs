@@ -338,12 +338,24 @@ impl ModelStore {
     }
 
     /// Deletes a model, and any unfinished download of it.
+    /// Not while another livecap downloads it. Its lock file goes too, so
+    /// that `.staging` is left empty and removed.
     pub fn remove(&self, model: &Model) -> Result<()> {
+        let name = model.to_string();
+        let staging = download::staging(&self.root, &name);
+        let lock = match staging.parent().is_some_and(Path::is_dir) {
+            true => Some(download::lock(&self.root, &name, "being downloaded: cancel that first")?),
+            false => None,
+        };
         for entry in model.entries() {
             download::remove(&self.root.join(entry))?;
         }
-        let staging = download::staging(&self.root, &model.to_string());
         download::remove(&staging)?;
+        if let Some(lock) = lock {
+            // Deleted while held, so no other livecap starts on it meanwhile.
+            let _ = fs::remove_file(download::lock_path(&self.root, &name));
+            drop(lock);
+        }
         let _ = staging.parent().map(fs::remove_dir);
         Ok(())
     }

@@ -275,6 +275,8 @@ fn phrase_limit(s: &str) -> Result<PhraseLimit, String> {
 }
 
 fn main() -> std::process::ExitCode {
+    // While there is only this thread.
+    recording::note_local_offset();
     // Finder may launch an app it has just let through Gatekeeper with a
     // `-psn_0_…` process serial number argument, which would fail parsing.
     let args = std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_"));
@@ -812,7 +814,8 @@ impl Display {
         let _ = write!(out, "{dim}{}{reset}", tail(p.text.as_str(), Self::WIDTH));
         self.drawn = 1;
         for (lang, text) in &self.partial_translations {
-            let line = tail(text.as_str(), Self::WIDTH - Self::INDENT.chars().count() - lang.as_str().len() - 2);
+            let room = Self::WIDTH.saturating_sub(Self::INDENT.chars().count() + lang.as_str().len() + 2);
+            let line = tail(text.as_str(), room);
             let _ = write!(out, "\n{dim}{}{lang}: {line}{reset}", Self::INDENT);
             self.drawn += 1;
         }
@@ -829,6 +832,8 @@ fn tail(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
     if count <= max_chars {
         s.to_owned()
+    } else if max_chars == 0 {
+        String::new()
     } else {
         let skip = count - (max_chars - 1);
         format!("…{}", s.chars().skip(skip).collect::<String>())
@@ -838,6 +843,14 @@ fn tail(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tails_fit_any_width() {
+        assert_eq!(tail("hello", 10), "hello");
+        assert_eq!(tail("hello", 3), "…lo");
+        assert_eq!(tail("hello", 1), "…");
+        assert_eq!(tail("hello", 0), "");
+    }
 
     /// The replay command a recording saves sets `livecap file` up as the
     /// session was.

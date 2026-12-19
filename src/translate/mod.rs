@@ -375,12 +375,22 @@ impl Shared {
 
 type Out = Arc<dyn Fn(Translation) -> bool + Send + Sync>;
 
+/// Translates `text`, turning a panic inside the engine (its FFI, or
+/// llama.cpp) into an error, so one bad sentence does not silently end the
+/// language's worker and leave every later final untranslated.
+fn translate_caught(translator: &mut dyn Translator, text: &Text) -> Result<Option<Text>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| translator.translate(text))).unwrap_or_else(|panic| {
+        let why = panic.downcast_ref::<&str>().copied().or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+        Err(anyhow::anyhow!("the engine crashed: {}", why.unwrap_or("no message")))
+    })
+}
+
 fn serve(jobs: &Shared, takes: Takes, target: &Lang, translator: &mut dyn Translator, out: &Out) {
     while let Some(job) = jobs.next_job(takes) {
         let began = Instant::now();
         let result = match job {
             Job::Final(source) => {
-                let outcome = match translator.translate(&source.text) {
+                let outcome = match translate_caught(translator, &source.text) {
                     Ok(Some(text)) => Ok(text),
                     // Shown, so a final is never left without a word.
                     Ok(None) => Err("the engine returned no text".to_owned()),
@@ -390,7 +400,7 @@ fn serve(jobs: &Shared, takes: Takes, target: &Lang, translator: &mut dyn Transl
             }
             Job::Partial(caption) => {
                 // A failed or empty partial is not worth showing; the final will follow.
-                let Ok(Some(text)) = translator.translate(&caption.text) else { continue };
+                let Ok(Some(text)) = translate_caught(translator, &caption.text) else { continue };
                 if !jobs.is_current(&caption) {
                     continue;
                 }
@@ -498,6 +508,19 @@ mod tests {
         let named = Lang::named();
         assert!(named.contains(&es) && named.iter().all(|l| !l.as_str().contains('-')));
         assert!(named.windows(2).all(|w| w[0].label() <= w[1].label()));
+    }
+
+    #[test]
+    fn a_panicking_engine_gives_an_error() {
+        struct Crashes;
+        impl Translator for Crashes {
+            fn translate(&mut self, _: &Text) -> Result<Option<Text>> {
+                panic!("out of memory")
+            }
+        }
+        let text = Text::new("hola").unwrap();
+        let err = translate_caught(&mut Crashes, &text).unwrap_err();
+        assert_eq!(err.to_string(), "the engine crashed: out of memory");
     }
 
     #[test]
