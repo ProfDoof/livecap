@@ -78,6 +78,12 @@ Everything runs offline once models are downloaded.
   warnings`, on Windows and on macOS, since much of the code is per
   platform. The lints beyond Clippy's defaults are in Cargo.toml's
   `[lints.clippy]`: every `unsafe` block needs a `// SAFETY:` comment.
+- **The pre-push hook** (`tools/hooks/pre-push`) runs rustfmt, Clippy and
+  the tests before each push, since no workflow runs on pushes. Turn it on
+  once per clone with `git config core.hooksPath tools/hooks`; skip it with
+  `git push --no-verify`. It tests the working tree, so it stops while
+  anything is uncommitted, and when a stack is pushed it checks only the
+  checked-out branch.
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
   SentencePiece bundle different protobuf versions, which clash when both are
   static. build.rs adds an `@executable_path` rpath for the dylibs.
