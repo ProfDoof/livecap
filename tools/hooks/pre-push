@@ -1,0 +1,65 @@
+#!/bin/sh
+# Checks run before every push: GitHub runs no workflow on pushes (see
+# CLAUDE.md), so this is what keeps the rules in CLAUDE.md's Building section.
+#
+#   Turn it on, once per clone:  git config core.hooksPath tools/hooks
+#   Skip it for one push:        git push --no-verify
+#
+# It checks the working tree, which is the checked-out commit only when nothing
+# is left uncommitted, so it stops if anything is. Pushing other branches too
+# (a stack) checks only the checked-out one; it says which it did not check.
+#
+# The checks: rustfmt (livecap and tools/voice-catalog), Clippy with warnings
+# denied, and the tests. On Windows the build runs in PowerShell after
+# tools/windows-env.ps1; on macOS after tools/sherpa-onnx-archives.sh.
+set -eu
+
+say() { echo "pre-push: $*" >&2; }
+
+# Git gives one line per ref: <local ref> <local id> <remote ref> <remote id>.
+# A local ID of only zeros is a deletion, which needs no checks.
+head=$(git rev-parse HEAD)
+pushing=false
+unchecked=
+while read -r local_ref local_id _remote_ref _remote_id; do
+  case $local_id in
+    *[!0]*)
+      pushing=true
+      if [ "$(git rev-parse "$local_id^{commit}")" != "$head" ]; then
+        unchecked="$unchecked ${local_ref#refs/*/}"
+      fi
+      ;;
+  esac
+done
+$pushing || exit 0
+
+if ! git diff --quiet HEAD --; then
+  say "there are uncommitted changes, so the checks would not test what is pushed."
+  say "Commit or stash them, or skip the checks with: git push --no-verify"
+  exit 1
+fi
+if [ -n "$unchecked" ]; then
+  say "checking only the checked-out commit; not checked:$unchecked"
+fi
+
+say "rustfmt"
+cargo fmt --check
+cargo fmt --check --manifest-path tools/voice-catalog/Cargo.toml
+
+say "Clippy and the tests"
+case $(uname -s) in
+  MINGW* | MSYS* | CYGWIN*)
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -Command '
+      & .\tools\windows-env.ps1
+      cargo clippy --release --all-targets -- -D warnings
+      if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      cargo test --release
+      exit $LASTEXITCODE'
+    ;;
+  *)
+    tools/sherpa-onnx-archives.sh
+    cargo clippy --release --all-targets -- -D warnings
+    cargo test --release
+    ;;
+esac
+say "all checks passed"
