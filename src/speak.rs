@@ -438,6 +438,8 @@ impl Voice {
             #[cfg(target_os = "macos")]
             Engine::Apple(speaker) => {
                 let (samples, rate) = speaker.say(text.as_str())?;
+                // A float `as` an integer saturates, and a rate of 0 (or below, or NaN) is refused.
+                #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "saturates; 0 is refused")]
                 let rate = SampleRate::new(rate.round() as u32).context("the voice reported no sample rate")?;
                 return Ok(Speech { samples, rate });
             }

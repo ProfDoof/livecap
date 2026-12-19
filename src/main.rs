@@ -303,7 +303,7 @@ fn main() -> std::process::ExitCode {
     {
         gui::show_error(&format!("{e:#}"));
     }
-    std::process::ExitCode::from(report(result) as u8)
+    std::process::ExitCode::from(report(result))
 }
 
 /// Parses the command line. The window's own options, such as `--to`, are
@@ -343,12 +343,12 @@ fn run_cli(models_dir: Option<PathBuf>, command: CliCommand) -> std::process::Ex
             // (Printing to a closed pipe, as in `livecap devices | head`, panics.)
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| report(app(models_dir, command))));
             let _ = std::io::stdout().flush();
-            std::process::exit(run.unwrap_or(101));
+            std::process::exit(run.map_or(101, i32::from));
         });
         translate::serve_main_thread()
     }
     #[cfg(not(target_os = "macos"))]
-    std::process::ExitCode::from(report(app(models_dir, command)) as u8)
+    std::process::ExitCode::from(report(app(models_dir, command)))
 }
 
 /// A model's licence, and what it allows: "CC-BY-SA-4.0, from Blizzard-2013: non-commercial only".
@@ -459,9 +459,10 @@ fn manage_models(store: &ModelStore, command: ModelsCommand) -> Result<()> {
 #[cfg(windows)]
 fn detach_own_console() {
     use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-    let mut processes = [0u32; 2];
+    const LEN: u32 = 2;
+    let mut processes = [0u32; LEN as usize];
     // SAFETY: the buffer is valid for the length given.
-    let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), processes.len() as u32) };
+    let sharing = unsafe { GetConsoleProcessList(processes.as_mut_ptr(), LEN) };
     match sharing {
         // No console: started detached. A parent may still have given it
         // pipes or files to write to, which are kept.
@@ -547,7 +548,8 @@ fn redirect_output(inherited: Inherited) {
     }
 }
 
-fn report(result: Result<()>) -> i32 {
+/// Prints the error, if any, and gives the exit status.
+fn report(result: Result<()>) -> u8 {
     match result {
         Ok(()) => 0,
         Err(e) => {

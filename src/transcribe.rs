@@ -15,7 +15,7 @@ use sherpa_onnx::{
     VadModelConfig, VoiceActivityDetector,
 };
 
-use crate::audio::{MODEL_RATE, ModelAudio, StreamPos};
+use crate::audio::{MODEL_RATE, MODEL_RATE_I32, ModelAudio, StreamPos, samples_in};
 use crate::caption::{Caption, Final, Partial, Span, Text, Utterance};
 use crate::models::{Model, RecognizerFiles, SpeechModels, WhisperSize};
 use crate::translate::Lang;
@@ -395,7 +395,7 @@ impl Transcriber {
                 window_size: 512,
                 max_speech_duration: tuning.max_speech.get().as_secs_f32(),
             },
-            sample_rate: MODEL_RATE as i32,
+            sample_rate: MODEL_RATE_I32,
             num_threads: 1,
             provider: Some("cpu".into()),
             ..Default::default()
@@ -484,7 +484,7 @@ impl Transcriber {
 
     fn emit_finals(&mut self, emit: &mut impl FnMut(Caption)) {
         while let Some(segment) = self.vad.front() {
-            let start = StreamPos::from_samples(segment.start().max(0) as u64);
+            let start = StreamPos::from_samples(u64::try_from(segment.start()).unwrap_or(0));
             let end = start.advanced_by(segment.samples().len());
             let began = Instant::now();
             let text = self.decode(segment.samples());
@@ -529,7 +529,7 @@ impl Transcriber {
                 .filter_map(|piece| {
                     let stream = self.recognizer.create_stream();
                     stream.set_option("max_tokens_per_second", WHISPER_TOKENS_PER_SECOND);
-                    stream.accept_waveform(MODEL_RATE as i32, piece);
+                    stream.accept_waveform(MODEL_RATE_I32, piece);
                     self.recognizer.decode(&stream);
                     stream.get_result().map(|r| r.text.trim().to_owned())
                 })
@@ -539,7 +539,7 @@ impl Transcriber {
         }
         let stream = self.recognizer.create_stream();
         if self.context.is_empty() {
-            stream.accept_waveform(MODEL_RATE as i32, samples);
+            stream.accept_waveform(MODEL_RATE_I32, samples);
             self.recognizer.decode(&stream);
             return stream.get_result().and_then(|r| Text::new(&r.text));
         }
@@ -548,7 +548,7 @@ impl Transcriber {
         input.extend_from_slice(&self.context);
         input.resize(input.len() + gap, 0.0);
         input.extend_from_slice(samples);
-        stream.accept_waveform(MODEL_RATE as i32, &input);
+        stream.accept_waveform(MODEL_RATE_I32, &input);
         self.recognizer.decode(&stream);
         let result = stream.get_result()?;
         let starts = result.timestamps.as_ref()?;
@@ -577,7 +577,7 @@ impl Transcriber {
 
     /// Forgets pending audio before `pos`.
     fn drop_before(&mut self, pos: StreamPos) {
-        let n = pos.samples().saturating_sub(self.pending_start.samples()) as usize;
+        let n = usize::try_from(pos.samples().saturating_sub(self.pending_start.samples())).unwrap_or(usize::MAX);
         let n = n.min(self.pending.len());
         self.pending.drain(..n);
         self.pending_start = self.pending_start.advanced_by(n);
@@ -589,10 +589,6 @@ impl Transcriber {
         self.pending.drain(..excess);
         self.pending_start = self.pending_start.advanced_by(excess);
     }
-}
-
-fn samples_in(d: Duration) -> usize {
-    (d.as_secs_f64() * f64::from(MODEL_RATE)) as usize
 }
 
 fn path(p: &std::path::Path) -> String {
