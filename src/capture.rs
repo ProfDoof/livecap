@@ -137,8 +137,8 @@ pub fn start(source: &Source) -> Result<(Capture, DeviceStream)> {
 /// Plays a WAV file into a stream 10 ms at a time, as a device would. Unlike
 /// a device, it waits for the pipeline rather than dropping audio.
 fn play_file(path: &std::path::Path, pace: Pace) -> Result<(Capture, DeviceStream)> {
-    let wave = sherpa_onnx::Wave::read(&path.to_string_lossy())
-        .with_context(|| format!("could not read {} as a WAV file", path.display()))?;
+    let wave =
+        sherpa_onnx::Wave::read(&path.to_string_lossy()).with_context(|| format!("could not read {} as a WAV file", path.display()))?;
     let format = DeviceFormat {
         rate: SampleRate::new(u32::try_from(wave.sample_rate())?).context("WAV has a 0 Hz sample rate")?,
         // sherpa-onnx's reader returns the first channel only.
@@ -168,12 +168,7 @@ fn play_file(path: &std::path::Path, pace: Pace) -> Result<(Capture, DeviceStrea
     Ok((capture, DeviceStream { format, buffers: rx }))
 }
 
-fn build<T>(
-    device: &cpal::Device,
-    config: StreamConfig,
-    tx: Sender<Vec<f32>>,
-    dropped: Arc<AtomicU64>,
-) -> Result<cpal::Stream>
+fn build<T>(device: &cpal::Device, config: StreamConfig, tx: Sender<Vec<f32>>, dropped: Arc<AtomicU64>) -> Result<cpal::Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -212,8 +207,7 @@ pub(crate) fn pick(
             // The device of exactly that name, else the only one whose name
             // contains it: never a guess between several.
             let needle = wanted.to_lowercase();
-            let mut matching: Vec<cpal::Device> =
-                devices.into_iter().filter(|d| d.to_string().to_lowercase().contains(&needle)).collect();
+            let mut matching: Vec<cpal::Device> = devices.into_iter().filter(|d| d.to_string().to_lowercase().contains(&needle)).collect();
             if let Some(i) = matching.iter().position(|d| d.to_string().to_lowercase() == needle) {
                 return Ok(matching.swap_remove(i));
             }

@@ -65,8 +65,7 @@ pub fn many(
     let summary = if picked.is_empty() {
         "None".to_owned()
     } else {
-        let names: Vec<String> =
-            picked.iter().map(|l| l.english_name().map_or_else(|| l.to_string(), str::to_owned)).collect();
+        let names: Vec<String> = picked.iter().map(|l| l.english_name().map_or_else(|| l.to_string(), str::to_owned)).collect();
         names.join(", ")
     };
     let others: Vec<&Lang> = options.iter().filter(|l| !picked.contains(l)).collect();
@@ -119,8 +118,7 @@ fn drop_down(
             let opening = !ui.data(|d| d.get_temp::<bool>(open_key).unwrap_or(false));
             ui.data_mut(|d| d.insert_temp(open_key, true));
             let mut text: String = ui.data_mut(|d| d.get_temp(search_key)).unwrap_or_default();
-            let search =
-                ui.add(egui::TextEdit::singleline(&mut text).hint_text("Find by name or code").desired_width(WIDTH));
+            let search = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Find by name or code").desired_width(WIDTH));
             if opening {
                 search.request_focus();
             }
@@ -173,9 +171,5 @@ fn expandable(ui: &egui::Ui, button: &egui::Response) {
 
 /// A language's label, noting when it is not among the options.
 fn label_text(lang: &Lang, options: &[Lang], absent: &str) -> RichText {
-    if options.contains(lang) {
-        RichText::new(lang.label())
-    } else {
-        RichText::new(format!("{} ({absent})", lang.label())).weak()
-    }
+    if options.contains(lang) { RichText::new(lang.label()) } else { RichText::new(format!("{} ({absent})", lang.label())).weak() }
 }

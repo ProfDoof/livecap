@@ -15,8 +15,8 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::models::{Cancelled, Catalog, Licence, Model, ModelStore, Offer, OpusPair, OpusSize, PiperEntry, Progress, Terms, WhisperSize};
-use crate::transcribe::Recognizer;
 use crate::speak::VoiceChoice;
+use crate::transcribe::Recognizer;
 use crate::translate::Lang;
 
 /// Opus-MT models listed at most when only one language is given.
@@ -104,7 +104,10 @@ pub struct Setup {
 pub enum SetupOutcome {
     Choosing,
     /// Everything chosen is installed.
-    Done { languages: Vec<Lang>, gemma: bool },
+    Done {
+        languages: Vec<Lang>,
+        gemma: bool,
+    },
     /// The person chose to pick models in the Models section instead.
     Skipped,
 }
@@ -316,10 +319,7 @@ impl ModelsPage {
         }
         // Empty after Back: choosing again, not done.
         if !setup.requested.is_empty() && setup.requested.iter().all(|m| self.installed.contains(m)) {
-            return SetupOutcome::Done {
-                languages: setup.chosen.iter().cloned().collect(),
-                gemma: setup.gemma,
-            };
+            return SetupOutcome::Done { languages: setup.chosen.iter().cloned().collect(), gemma: setup.gemma };
         }
         SetupOutcome::Choosing
     }
@@ -350,11 +350,10 @@ impl ModelsPage {
                 outcome = SetupOutcome::Skipped;
             }
             if let Some(gemma) = self.catalog.find(&Model::Gemma) {
-                ui.checkbox(&mut setup.gemma, format!("TranslateGemma, the best translations ({})", size(gemma.bytes)))
-                    .on_hover_text(
-                        "One model for every language. Runs on the graphics card, which needs about 10 GB of memory. \
+                ui.checkbox(&mut setup.gemma, format!("TranslateGemma, the best translations ({})", size(gemma.bytes))).on_hover_text(
+                    "One model for every language. Runs on the graphics card, which needs about 10 GB of memory. \
                          Without it, Opus-MT translates.",
-                    );
+                );
             }
         });
         let english: Lang = "en".parse().expect("en is a language code");
@@ -535,8 +534,7 @@ impl ModelsPage {
         });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Whisper is told the spoken language, so it suits short phrases and languages Parakeet does not hear.")
-                .weak(),
+            RichText::new("Whisper is told the spoken language, so it suits short phrases and languages Parakeet does not hear.").weak(),
         );
     }
 
@@ -609,8 +607,7 @@ impl ModelsPage {
             }
         });
 
-        let others: Vec<Model> =
-            self.installed.iter().filter(|m| matches!(m, Model::OpusMt(_)) && !shown.contains(*m)).cloned().collect();
+        let others: Vec<Model> = self.installed.iter().filter(|m| matches!(m, Model::OpusMt(_)) && !shown.contains(*m)).cloned().collect();
         if !others.is_empty() {
             ui.add_space(10.0);
             ui.label(RichText::new("Other installed Opus-MT models").strong());
@@ -648,9 +645,7 @@ impl ModelsPage {
         let system: Vec<&VoiceChoice> = shared.system_voices.iter().filter(|v| v.speaks(&lang)).collect();
         if cfg!(target_os = "macos") {
             ui.label(RichText::new("Built into macOS").strong());
-            ui.label(
-                RichText::new("Add more in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices.").weak(),
-            );
+            ui.label(RichText::new("Add more in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices.").weak());
             let shown: Vec<&VoiceChoice> = system.iter().copied().filter(|v| usable(v, &mut hidden)).collect();
             self.table(ui, "speech-system", |ui| {
                 for v in shown {
@@ -705,9 +700,8 @@ impl ModelsPage {
         if !*shared.non_commercial && voice.terms() == Terms::NonCommercial {
             return;
         }
-        let preview = ui
-            .add_enabled(!shared.previewing, egui::Button::new("▶").small())
-            .on_hover_text("Hear it on your own speakers or headphones");
+        let preview =
+            ui.add_enabled(!shared.previewing, egui::Button::new("▶").small()).on_hover_text("Hear it on your own speakers or headphones");
         named(ui, &preview, &format!("Hear {}", voice.describe()));
         if preview.clicked() {
             actions.push(Action::Preview(voice.clone(), lang.clone()));
@@ -758,9 +752,7 @@ impl ModelsPage {
             } else if self.installed.contains(model) {
                 let tick = ui.label(RichText::new("✓").color(Color32::from_rgb(120, 220, 140)));
                 named(ui, &tick, "Installed");
-                let delete = ui
-                    .add_enabled(!shared.running, egui::Button::new("Delete").small())
-                    .on_disabled_hover_text("Stop first");
+                let delete = ui.add_enabled(!shared.running, egui::Button::new("Delete").small()).on_disabled_hover_text("Stop first");
                 named(ui, &delete, &format!("Delete {title}"));
                 if delete.clicked() {
                     actions.push(Action::Delete(model.clone()));
@@ -846,9 +838,5 @@ fn licence_cell(ui: &mut egui::Ui, note: &LicenceNote) {
 }
 
 fn size(bytes: u64) -> String {
-    if bytes >= 1_000_000_000 {
-        format!("{:.1} GB", bytes as f64 / 1e9)
-    } else {
-        format!("{} MB", bytes.div_ceil(1_000_000))
-    }
+    if bytes >= 1_000_000_000 { format!("{:.1} GB", bytes as f64 / 1e9) } else { format!("{} MB", bytes.div_ceil(1_000_000)) }
 }

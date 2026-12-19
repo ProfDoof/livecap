@@ -129,10 +129,8 @@ mod tests {
         tr.apply(&Event::Caption(Caption::Final(two.clone())));
         tr.apply(&translated_final(two, "fr", "deux"));
         tr.apply(&translated_final(one, "fr", "un"));
-        let got: Vec<_> = tr
-            .lines()
-            .map(|l| (l.caption.text.to_string(), l.translations[&"fr".parse().unwrap()].clone().unwrap().to_string()))
-            .collect();
+        let got: Vec<_> =
+            tr.lines().map(|l| (l.caption.text.to_string(), l.translations[&"fr".parse().unwrap()].clone().unwrap().to_string())).collect();
         assert_eq!(got, [("one".into(), "un".into()), ("two".into(), "deux".into())]);
     }
 

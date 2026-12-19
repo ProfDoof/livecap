@@ -38,9 +38,8 @@ pub fn note_local_offset() {
 /// Windows), it follows daylight saving and time zone changes in a session
 /// that runs for days; elsewhere it uses the offset read at startup.
 fn local_now() -> time::OffsetDateTime {
-    time::OffsetDateTime::now_local().unwrap_or_else(|_| {
-        time::OffsetDateTime::now_utc().to_offset(*LOCAL_OFFSET.get().unwrap_or(&time::UtcOffset::UTC))
-    })
+    time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc().to_offset(*LOCAL_OFFSET.get().unwrap_or(&time::UtcOffset::UTC)))
 }
 
 /// How much audio is kept.

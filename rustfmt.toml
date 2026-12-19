@@ -1,0 +1,4 @@
+# The code was written with long lines; these keep the formatting change
+# small. Check with `cargo fmt --check` (and for tools/voice-catalog).
+max_width = 140
+use_small_heuristics = "Max"

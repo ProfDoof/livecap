@@ -54,9 +54,8 @@ impl AppleSpeaker {
         let id_c = CString::new(id)?;
         // SAFETY: `id_c` outlives the call.
         let handle = unsafe { livecap_voice_open(id_c.as_ptr()) };
-        let handle = NonNull::new(handle).with_context(|| {
-            format!("the voice {id} is not installed; add it in System Settings > Accessibility > Spoken Content")
-        })?;
+        let handle = NonNull::new(handle)
+            .with_context(|| format!("the voice {id} is not installed; add it in System Settings > Accessibility > Spoken Content"))?;
         Ok(Self { handle })
     }
 

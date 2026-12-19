@@ -110,11 +110,9 @@ impl Licence {
             | Self::CcBySa3
             | Self::CcBySa4 => Terms::AnyUse,
             Self::OpenRailD | Self::OpenRailM | Self::Gemma => Terms::WithRules,
-            Self::CcByNc4
-            | Self::CcByNcSa4
-            | Self::Blizzard2013
-            | Self::MycroftNonCommercial
-            | Self::DataBakerNonCommercial => Terms::NonCommercial,
+            Self::CcByNc4 | Self::CcByNcSa4 | Self::Blizzard2013 | Self::MycroftNonCommercial | Self::DataBakerNonCommercial => {
+                Terms::NonCommercial
+            }
         }
     }
 }

@@ -9,8 +9,8 @@ use anyhow::{Result, bail};
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, never, select, unbounded};
 
 use crate::audio::Conditioner;
-use crate::capture::{self, DeviceStream, Source};
 use crate::caption::Caption;
+use crate::capture::{self, DeviceStream, Source};
 use crate::models::{ModelStore, OpusSize};
 use crate::recording::Recent;
 use crate::transcribe::{Recognizer, Transcriber, Tuning};
@@ -65,10 +65,7 @@ impl TranslateOverrides {
             languages: Languages::new(from, to)?,
             engine: self.engine.unwrap_or(base.engine),
             partials: self.partials.unwrap_or(base.partials),
-            opus: OpusSettings {
-                size: self.opus_size.unwrap_or(base.opus.size),
-                threads: self.opus_threads.unwrap_or(base.opus.threads),
-            },
+            opus: OpusSettings { size: self.opus_size.unwrap_or(base.opus.size), threads: self.opus_threads.unwrap_or(base.opus.threads) },
             gemma: GemmaSettings { threads: self.gemma_threads.unwrap_or(base.gemma.threads) },
         })
     }
@@ -204,10 +201,14 @@ fn start_pipeline(stream: DeviceStream, prepared: Prepared, recent: Arc<Recent>)
 #[derive(Debug)]
 pub enum Update {
     Note(String),
-    Listening { device: String },
+    Listening {
+        device: String,
+    },
     Event(Event),
     /// The audio has stopped and every translation is done.
-    Stopped { dropped_buffers: u64 },
+    Stopped {
+        dropped_buffers: u64,
+    },
     Failed(String),
 }
 

@@ -8,11 +8,11 @@
 //! request from where it stopped, so a connection that stalls is given up
 //! on and replaced rather than waited on for ever.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -434,9 +434,7 @@ fn fetch_archive(agent: &ureq::Agent, part: &Part, into: &Path, meter: &mut Mete
     let scratch = into.join(".unpacking");
     remove(&scratch)?;
     fs::create_dir_all(&scratch)?;
-    tar::Archive::new(bzip2::read::BzDecoder::new(File::open(&archive)?))
-        .unpack(&scratch)
-        .context("could not unpack the archive")?;
+    tar::Archive::new(bzip2::read::BzDecoder::new(File::open(&archive)?)).unpack(&scratch).context("could not unpack the archive")?;
     for entry in fs::read_dir(&scratch)? {
         let entry = entry?;
         let dest = into.join(entry.file_name());

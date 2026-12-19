@@ -303,7 +303,11 @@ impl ModelStore {
         if listed(pair) || !list_known {
             format!("the Opus-MT model {name} is not installed; run `livecap models add {name}`")
         } else if self.has_opus_files(&other) {
-            format!("there is no {} Opus-MT model for {from} into {to}; the {} one, {other_name}, is installed", pair.size.name(), other.size.name())
+            format!(
+                "there is no {} Opus-MT model for {from} into {to}; the {} one, {other_name}, is installed",
+                pair.size.name(),
+                other.size.name()
+            )
         } else if listed(&other) {
             format!(
                 "there is no {} Opus-MT model for {from} into {to}; the {} one can be added with `livecap models add {other_name}`",
