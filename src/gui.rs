@@ -1291,7 +1291,6 @@ impl App {
         self.recognizer().map(Recognizer::languages).unwrap_or_default()
     }
 
-
     /// The languages the chosen engine can translate the spoken language
     /// into with what is downloaded: any, for TranslateGemma or Apple
     /// Translation; for Opus-MT, those with a model from the spoken language.

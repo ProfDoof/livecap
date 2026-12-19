@@ -239,12 +239,7 @@ impl Offer {
             Model::Speech,
             Licence::CcBy4,
             vec![
-                Part {
-                    url: format!("{MIRROR_FILES}/{SILERO_FILE}"),
-                    bytes: 643_854,
-                    sha256: Sha256::hex("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
-                    unpack: Unpack::File(SILERO_FILE.into()),
-                },
+                silero(PathBuf::from(SILERO_FILE)),
                 parakeet("encoder.int8.onnx", 652_282_294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
                 parakeet("decoder.int8.onnx", 11_845_274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
                 parakeet("joiner.int8.onnx", 6_355_277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
@@ -333,17 +328,23 @@ impl Offer {
             Model::Whisper(size),
             Licence::Mit,
             vec![
-                Part {
-                    url: format!("{MIRROR_FILES}/{SILERO_FILE}"),
-                    bytes: 643_854,
-                    sha256: Sha256::hex("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
-                    unpack: Unpack::File(PathBuf::from(&dir).join(SILERO_FILE)),
-                },
+                silero(PathBuf::from(&dir).join(SILERO_FILE)),
                 part(format!("{name}-encoder.int8.onnx"), files.encoder),
                 part(format!("{name}-decoder.int8.onnx"), files.decoder),
                 part(format!("{name}-tokens.txt"), files.tokens),
             ],
         )
+    }
+}
+
+/// Silero VAD from the mirror, saved at `to`: beside Parakeet, or in a
+/// Whisper model's folder.
+fn silero(to: PathBuf) -> Part {
+    Part {
+        url: format!("{MIRROR_FILES}/{SILERO_FILE}"),
+        bytes: 643_854,
+        sha256: Sha256::hex("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+        unpack: Unpack::File(to),
     }
 }
 
