@@ -12,7 +12,19 @@
 # The checks: rustfmt (livecap and tools/voice-catalog), Clippy with warnings
 # denied, and the tests. On Windows the build runs in PowerShell after
 # tools/windows-env.ps1; on macOS after tools/sherpa-onnx-archives.sh.
+# Then the scanners, at the versions in tools/checkers.txt (install them with
+# tools\install-checkers.ps1 or tools/install-checkers.sh; the hook stops
+# while one is missing or at another version):
+# - typos over the tracked text files; the words it must accept are in
+#   _typos.toml;
+# - zizmor over the workflows, offline;
+# - cargo-machete for unused dependencies;
+# - gitleaks over the commits the remote does not have yet.
+# The "Checks" workflow runs the same, by hand or on a version tag.
 set -eu
+
+remote=${1:-origin}
+. "$(git rev-parse --show-toplevel)/tools/checkers.sh"
 
 say() { echo "pre-push: $*" >&2; }
 
@@ -45,6 +57,31 @@ fi
 say "rustfmt"
 cargo fmt --check
 cargo fmt --check --manifest-path tools/voice-catalog/Cargo.toml
+
+wrong=
+while read -r tool version _from _crate; do
+  have=$(checker_version "$tool")
+  [ "$have" = "$version" ] || wrong="$wrong $tool ${have:-missing}, needs $version;"
+done <<EOF
+$(checkers)
+EOF
+if [ -n "$wrong" ]; then
+  say "scanners not at the versions in tools/checkers.txt:$wrong"
+  say "Install them with tools\\install-checkers.ps1 (Windows) or tools/install-checkers.sh"
+  exit 1
+fi
+
+# git grep -I lists the tracked files that are not binary (typos would read
+# words into the icons).
+say "typos"
+git grep -Il '' | typos --file-list -
+say "zizmor"
+zizmor --offline --quiet .github/workflows
+say "cargo-machete"
+cargo machete
+cargo machete tools/voice-catalog
+say "gitleaks"
+gitleaks git --no-banner --redact --log-level warn --log-opts="HEAD --not --remotes=$remote" .
 
 say "Clippy and the tests"
 case $(uname -s) in

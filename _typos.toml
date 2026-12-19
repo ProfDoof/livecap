@@ -1,0 +1,21 @@
+# Settings for typos (https://github.com/crate-ci/typos), the spell checker
+# the pre-push hook runs when it is installed (`cargo install typos-cli`).
+# Each word here is right where it is used; say why when adding one.
+
+[default.extend-words]
+# Language codes (ISO 639) and regions, in the language tables:
+# Bashkir, Faroese, North Ndebele, Indo-European (Opus-MT's group code),
+# and the regions Pitcairn (en-PN) and Bosnia (sr-Cyrl-BA).
+ba = "ba"
+fo = "fo"
+nd = "nd"
+ine = "ine"
+pn = "pn"
+# A Piper voice: is_IS-bui-medium.
+bui = "bui"
+# Portuguese, in a voice preview: "assim vai soar a minha voz".
+vai = "vai"
+# Half a word, as a partial caption in the tests.
+hel = "hel"
+# The plural of `from`, beside `tos`, in tools/publish_opus_mt.py.
+froms = "froms"

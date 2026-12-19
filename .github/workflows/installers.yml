@@ -18,11 +18,18 @@ on:
 permissions:
   contents: read
 
+# One run per tag or branch at a time; a second waits rather than cancels,
+# since a release half made is worse than one made late.
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   build:
+    name: Build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -51,11 +58,15 @@ jobs:
           git fetch --quiet --depth 1 origin "$GITHUB_REF"
           git checkout --quiet FETCH_HEAD
 
+      # rustup is on every runner; no third-party action is needed for it.
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
       # Actions are pinned to commits, with the tag they were read from: a
       # moved tag would otherwise run new code in the jobs that make installers.
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
-        with:
-          toolchain: stable
 
       # No build cache: a restored one keeps the record that sherpa-onnx's
       # build script ran, but not the library it copied next to the binary,
@@ -75,8 +86,11 @@ jobs:
       # MKL from nuget.org, over 1 GB, whose connection sometimes drops), so
       # the build gets three tries. A try redoes only what failed. The
       # packager's own cargo build then finds everything built.
+      # The format goes through the environment, not into the script's text.
       - name: Build the installer
         if: runner.os != 'Windows'
+        env:
+          FORMAT: ${{ matrix.format }}
         run: |
           # The prebuilt sherpa-onnx libraries, checked before the build
           # script can download them unchecked (Windows: windows-env.ps1).
@@ -86,7 +100,7 @@ jobs:
             [ "$try" = 3 ] && exit 1
             echo "::warning::Build failed; trying again"
           done
-          cargo packager --release --formats ${{ matrix.format }}
+          cargo packager --release --formats "$FORMAT"
 
       # The setup script (Ninja, the static C runtime, a short build folder;
       # see it for why) changes this shell only, so the build runs in the
@@ -95,6 +109,8 @@ jobs:
       - name: Build the installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          FORMAT: ${{ matrix.format }}
         run: |
           tools\windows-env.ps1
           foreach ($try in 1..3) {
@@ -103,7 +119,7 @@ jobs:
             if ($try -eq 3) { exit 1 }
             Write-Output "::warning::Build failed; trying again"
           }
-          cargo packager --release --formats ${{ matrix.format }}
+          cargo packager --release --formats $env:FORMAT
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -112,17 +128,19 @@ jobs:
           if-no-files-found: error
 
   release:
+    name: Release
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # to create the release and attach the installers
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: installers
           merge-multiple: true
-      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
-        with:
-          files: installers/*
-          generate_release_notes: true
+      # The runner's own gh, so no third-party action holds the write token.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
