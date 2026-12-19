@@ -28,7 +28,7 @@ use crossbeam_channel::unbounded;
 use capture::{Pace, Source, SourceKind};
 use caption::{Caption, Partial, Text};
 use models::{Model, ModelStore, OpusSize};
-use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Tuning};
+use transcribe::{MIN_PHRASE_LIMIT, PhraseLimit, Positive, Provider, Recognizer, Tuning};
 use session::{Event, LiveSession, TranslateOverrides, TranslateSettings, Update, default_engine};
 use speak::{SpeakSession, VoiceChoice};
 use translate::{Engine, Lang, Languages, Partials, Translation};
@@ -66,7 +66,9 @@ enum ModelsCommand {
         #[arg(long)]
         lang: Option<Lang>,
     },
-    /// Download models. Captions need `speech`; the translators are
+    /// Download models. Captions need speech recognition: `speech`
+    /// (Parakeet, also `parakeet`) or a Whisper model such as
+    /// `whisper-turbo`; the translators are
     /// `translategemma` and Opus-MT models such as `opus-mt-tc-big-en-fr`
     /// (better) or `opus-mt-en-fr` (faster); voices are `supertonic` and
     /// Piper voices such as `piper-es_ES-davefx-medium`.
@@ -230,6 +232,10 @@ impl TranslateArgs {
 
 #[derive(Args)]
 struct TuningArgs {
+    /// What turns speech into text: parakeet (25 European languages, fastest),
+    /// or a Whisper model (about 100 languages), such as whisper-turbo.
+    #[arg(long, default_value_t)]
+    recognizer: Recognizer,
     /// Where speech recognition runs.
     #[arg(long, value_enum, default_value_t = Provider::Cpu)]
     provider: Provider,
@@ -258,6 +264,7 @@ struct TuningArgs {
 impl TuningArgs {
     fn tuning(&self) -> Tuning {
         Tuning {
+            recognizer: self.recognizer,
             provider: self.provider,
             threads: self.threads,
             min_silence: Positive::from_millis(self.silence_ms),
@@ -862,6 +869,7 @@ mod tests {
             min_silence: ms(450),
             max_speech: PhraseLimit::new(ms(6_500)).unwrap(),
             partial_every: ms(400),
+            recognizer: Recognizer::Whisper(models::WhisperSize::Turbo),
             ..Tuning::default()
         };
         let translate = TranslateOverrides {
@@ -885,6 +893,7 @@ mod tests {
         assert_eq!(again.languages.to(), translate.languages.to());
         assert_eq!((again.engine, again.partials, again.opus.size), (Engine::OpusMt, Partials::Off, OpusSize::Base));
         let again = tuned.tuning();
+        assert_eq!(again.recognizer, tuning.recognizer);
         assert_eq!(again.threads, tuning.threads);
         assert_eq!(again.min_silence.get(), tuning.min_silence.get());
         assert_eq!(again.max_speech.get(), tuning.max_speech.get());

@@ -91,6 +91,23 @@ Everything runs offline once models are downloaded.
 `livecap models list | add | remove` takes these names:
 
 - `speech`: Parakeet TDT 0.6B v3 and Silero VAD
+- `whisper-turbo`, `whisper-tiny`, `-base`, `-small`, `-medium`, `-large-v3`:
+  Whisper (int8, from csukuangfj/sherpa-onnx-whisper-* on Hugging Face), each
+  with its own Silero VAD. `livecap run|file --recognizer whisper-turbo`, or
+  Recognition in the window's settings (one choice for captions and Speak
+  for me; a choice not downloaded gives way to one that is), uses one.
+  Whisper is told the spoken language, so it skips Parakeet's earlier-speech
+  workaround. It decodes at most 30 s, and the VAD does not cut a phrase at
+  `--max-phrase-secs` (it only makes it easier to end), so longer audio goes
+  to it in pieces under 29 s, each cut at the quietest moment within a
+  second of an even split. Only turbo and large-v3 know Cantonese:
+  sherpa-onnx ends the whole process on a language the model does not know,
+  so `whisper_codes` must never offer one. On
+  Windows, turbo finishes a phrase 0.4-1.3 s after it ends, against
+  Parakeet's 0.1-0.5 s (8 threads save about 70 ms; DirectML is no faster).
+  sherpa-onnx stops Whisper at 6 tokens a second, which cut off short
+  speech; each stream raises it to 50, since Chinese, Japanese and Thai can
+  take 1-3 tokens a character.
 - `translategemma`: 8.4 GB
 - Opus-MT models, such as `opus-mt-en-fr` (base) or `opus-mt-tc-big-en-fr` (big)
 
@@ -234,9 +251,9 @@ Speed for one sentence into one language, on an M5 MacBook and on Windows
 | Apple Translation | 0.3–1.5 s | — | good on idioms; macOS 26+ |
 | TranslateGemma 12B | 1.1–2.4 s | 0.5–1.6 s | best; handles idioms; limited by memory bandwidth on the Mac |
 
-Speech recognition adds about 400 ms after a phrase ends on either: 300 ms of
-silence to end the phrase, then about 100 ms to decode. DirectML is no faster
-than the CPU for Parakeet.
+Parakeet adds about 400 ms after a phrase ends on either: 300 ms of silence to
+end the phrase, then about 100 ms to decode. DirectML is no faster than the CPU
+for it. Whisper turbo takes 0.4-1.3 s on Windows (see Models).
 
 The defaults: Opus-MT big translates partials (speech still in progress). For
 finals, the Mac uses Apple Translation and Windows uses TranslateGemma.

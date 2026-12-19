@@ -71,7 +71,7 @@ pub struct Parakeet {
 /// were there.
 pub struct SpeechModels {
     vad: PathBuf,
-    parakeet: Parakeet,
+    recognizer: RecognizerFiles,
 }
 
 /// The Supertonic 3 voice, known to be on disk.
@@ -101,6 +101,72 @@ impl SupertonicModel {
     pub fn voice_styles(&self) -> PathBuf {
         self.dir.join(SUPERTONIC_FILES[6])
     }
+}
+
+/// A Whisper model, as converted for sherpa-onnx (int8). Each is a folder
+/// named after it (`whisper-turbo`) with its own copy of Silero VAD, so it
+/// works without Parakeet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WhisperSize {
+    /// large-v3 turbo: large-v3 with 4 decoder layers instead of 32.
+    Turbo,
+    Tiny,
+    Base,
+    Small,
+    Medium,
+    LargeV3,
+}
+
+impl WhisperSize {
+    pub const ALL: [Self; 6] = [Self::Turbo, Self::Tiny, Self::Base, Self::Small, Self::Medium, Self::LargeV3];
+
+    /// As OpenAI and sherpa-onnx name it: `turbo`, `large-v3`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Turbo => "turbo",
+            Self::Tiny => "tiny",
+            Self::Base => "base",
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::LargeV3 => "large-v3",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// The model's folder, inside the model folder: `whisper-turbo`.
+    fn dir(self) -> String {
+        format!("whisper-{}", self.name())
+    }
+}
+
+/// A Whisper model's files.
+pub struct Whisper {
+    encoder: PathBuf,
+    decoder: PathBuf,
+    tokens: PathBuf,
+}
+
+impl Whisper {
+    pub fn encoder(&self) -> &Path {
+        &self.encoder
+    }
+
+    pub fn decoder(&self) -> &Path {
+        &self.decoder
+    }
+
+    pub fn tokens(&self) -> &Path {
+        &self.tokens
+    }
+}
+
+/// The model that turns speech into text.
+pub enum RecognizerFiles {
+    Parakeet(Parakeet),
+    Whisper(WhisperSize, Whisper),
 }
 
 /// Which Opus-MT model family to use.
@@ -167,19 +233,32 @@ impl ModelStore {
         let p = self.root.join(PARAKEET_DIR);
         let speech = SpeechModels {
             vad: self.root.join(SILERO_FILE),
-            parakeet: Parakeet {
+            recognizer: RecognizerFiles::Parakeet(Parakeet {
                 encoder: p.join("encoder.int8.onnx"),
                 decoder: p.join("decoder.int8.onnx"),
                 joiner: p.join("joiner.int8.onnx"),
                 tokens: p.join("tokens.txt"),
-            },
+            }),
         };
-        let missing: Vec<_> = speech.files().filter(|f| !f.is_file()).collect();
-        if !missing.is_empty() {
-            let list = missing.iter().map(|m| format!("  {}", m.display())).collect::<Vec<_>>().join("\n");
-            bail!("the speech models are missing; run `livecap models add speech`.\n{list}");
-        }
-        Ok(speech)
+        speech.checked("speech")
+    }
+
+    /// A Whisper model and its voice detection, if they are installed.
+    pub fn whisper(&self, size: WhisperSize) -> Result<SpeechModels> {
+        let dir = self.root.join(size.dir());
+        let name = size.name();
+        let speech = SpeechModels {
+            vad: dir.join(SILERO_FILE),
+            recognizer: RecognizerFiles::Whisper(
+                size,
+                Whisper {
+                    encoder: dir.join(format!("{name}-encoder.int8.onnx")),
+                    decoder: dir.join(format!("{name}-decoder.int8.onnx")),
+                    tokens: dir.join(format!("{name}-tokens.txt")),
+                },
+            ),
+        };
+        speech.checked(&size.dir())
     }
 
     /// The converted Opus-MT model for `from` to `to`, if it is installed.
@@ -268,6 +347,7 @@ impl ModelStore {
     pub fn is_installed(&self, model: &Model) -> bool {
         match model {
             Model::Speech => self.speech().is_ok(),
+            Model::Whisper(size) => self.whisper(*size).is_ok(),
             Model::Gemma => self.translategemma().is_ok(),
             Model::OpusMt(p) => self.opus_mt(p.size, &p.from, &p.to).is_ok(),
             Model::Supertonic => self.supertonic().is_ok(),
@@ -392,9 +472,23 @@ impl<P: Permission> PiperModel<P> {
 }
 
 impl SpeechModels {
-    fn files(&self) -> impl Iterator<Item = &Path> {
-        let p = &self.parakeet;
-        [&self.vad, &p.encoder, &p.decoder, &p.joiner, &p.tokens].into_iter().map(PathBuf::as_path)
+    fn files(&self) -> Vec<&Path> {
+        let mut files = vec![self.vad.as_path()];
+        match &self.recognizer {
+            RecognizerFiles::Parakeet(p) => files.extend([&p.encoder, &p.decoder, &p.joiner, &p.tokens].map(PathBuf::as_path)),
+            RecognizerFiles::Whisper(_, w) => files.extend([&w.encoder, &w.decoder, &w.tokens].map(PathBuf::as_path)),
+        }
+        files
+    }
+
+    /// Itself, if every file is on disk; `model` names it for `models add`.
+    fn checked(self, model: &str) -> Result<Self> {
+        let missing: Vec<_> = self.files().into_iter().filter(|f| !f.is_file()).collect();
+        if !missing.is_empty() {
+            let list = missing.iter().map(|m| format!("  {}", m.display())).collect::<Vec<_>>().join("\n");
+            bail!("{model} is not installed; run `livecap models add {model}`.\n{list}");
+        }
+        Ok(self)
     }
 
     /// Silero VAD.
@@ -402,8 +496,8 @@ impl SpeechModels {
         &self.vad
     }
 
-    pub fn parakeet(&self) -> &Parakeet {
-        &self.parakeet
+    pub fn recognizer(&self) -> &RecognizerFiles {
+        &self.recognizer
     }
 }
 

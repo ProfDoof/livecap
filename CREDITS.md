@@ -30,6 +30,7 @@ to you when you use it.
 | Model | Made by | Licence |
 |---|---|---|
 | [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), speech recognition | NVIDIA, converted by k2-fsa | CC-BY-4.0 |
+| [Whisper](https://github.com/openai/whisper), speech recognition | OpenAI, converted by k2-fsa ([sherpa-onnx-whisper-*](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-turbo)) | MIT |
 | [Silero VAD](https://github.com/snakers4/silero-vad), finding speech | Silero | MIT |
 | [Opus-MT](https://github.com/Helsinki-NLP/Opus-MT) translation models | Language Technology Research Group, University of Helsinki | CC-BY-4.0 |
 | [TranslateGemma](https://huggingface.co/google/translategemma-12b-it), translation | Google, quantized by mradermacher | Gemma Terms of Use |
