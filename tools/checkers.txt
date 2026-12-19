@@ -1,0 +1,17 @@
+# The scanners the pre-push hook and the Checks workflow run, at these exact
+# versions. tools/install-checkers.ps1 (Windows) or tools/install-checkers.sh
+# (macOS, Linux) installs them; the hook refuses to push while one is missing
+# or at another version. Change a version here, then run the script again.
+#
+# tool           version  from
+typos            1.53.0   cargo typos-cli
+zizmor           1.33.1   cargo zizmor
+cargo-machete    0.10.1   cargo cargo-machete
+gitleaks         8.30.1   release
+
+# gitleaks has no crate: its release archives, checked against these SHA-256
+# (from the release's gitleaks_<version>_checksums.txt), go in Cargo's bin
+# folder beside the others.
+sha256 darwin_arm64.tar.gz b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5
+sha256 linux_x64.tar.gz    551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+sha256 windows_x64.zip     d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e

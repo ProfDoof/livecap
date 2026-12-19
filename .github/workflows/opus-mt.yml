@@ -22,14 +22,16 @@ on:
 permissions:
   contents: read
 
-# One upload at a time.
-concurrency: opus-mt
+# One upload at a time. Never cancelled: a run cut off mid-upload is worse
+# than one that waits.
+concurrency: opus-mt # zizmor: ignore[concurrency-limits]
 
 env:
   HF_REPO: ProfDoof101/livecap-opus-mt-ct2
 
 jobs:
   rebuild:
+    name: Check and convert
     runs-on: ubuntu-latest
     timeout-minutes: 300
     outputs:
@@ -100,8 +102,10 @@ jobs:
 
       - name: Fail if a conversion failed
         if: inputs.upload && steps.convert.outputs.status != '0'
+        env:
+          STATUS: ${{ steps.convert.outputs.status }}
         run: |
-          echo "::error::Converting failed (exit status ${{ steps.convert.outputs.status }}); see the Convert step and the run's summary"
+          echo "::error::Converting failed (exit status $STATUS); see the Convert step and the run's summary"
           exit 1
 
   # The token is only ever in this job, which runs nothing but the upload,
@@ -109,6 +113,7 @@ jobs:
   # converter's packages (PyTorch, transformers, CTranslate2), and no
   # checkpoint from Helsinki-NLP, run beside it.
   upload:
+    name: Upload
     needs: rebuild
     # Also when the rebuild job failed because some conversions did, so the
     # ones that worked are published.

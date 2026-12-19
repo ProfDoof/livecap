@@ -1,0 +1,126 @@
+# The checks the pre-push hook (tools/hooks/pre-push) runs, on GitHub's
+# machines: for a clone without the hook or the tools, and for Clippy on the
+# platform you are not on (much of the code is per platform).
+#
+# Only on demand, to save Actions minutes: by hand (Actions > Checks > Run
+# workflow), and on a version tag (v*), beside the installers.
+# - Scan: rustfmt, typos, zizmor, cargo-machete, and gitleaks over the whole
+#   history. Quick; nothing is built.
+# - Clippy and the tests, on macOS and on Windows. Each builds everything,
+#   C++ included, so expect most of an hour.
+name: Checks
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  scan:
+    name: Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # This is a SHA-256 repository, which actions/checkout cannot fetch yet,
+      # so plain git does it: the whole history, for gitleaks.
+      # The ref goes through the environment, not into the script's text.
+      - name: Check out
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          git fetch --quiet origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+
+      # The versions in tools/checkers.txt, as the pre-push hook needs: crates
+      # built with their lock files, and gitleaks' release checked by SHA-256.
+      - name: Install the scanners
+        run: tools/install-checkers.sh
+
+      # Each check runs even when one before it failed, so a run shows all.
+      - name: rustfmt
+        run: |
+          cargo fmt --check
+          cargo fmt --check --manifest-path tools/voice-catalog/Cargo.toml
+      - name: typos
+        if: ${{ !cancelled() }}
+        run: git grep -Il '' | typos --file-list -
+      - name: zizmor
+        if: ${{ !cancelled() }}
+        run: zizmor --offline .github/workflows
+      - name: cargo-machete
+        if: ${{ !cancelled() }}
+        run: |
+          cargo machete
+          cargo machete tools/voice-catalog
+      - name: gitleaks
+        if: ${{ !cancelled() }}
+        run: gitleaks git --no-banner --redact .
+
+  build:
+    name: Clippy and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS 26's SDK is needed for the Translation framework calls.
+        os: [macos-26, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO"
+          git fetch --quiet --depth 1 origin "$GITHUB_REF"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Install Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      # llama.cpp's Vulkan backend, used by TranslateGemma on Windows.
+      # Pinned to a commit, with the tag it was read from.
+      - name: Install the Vulkan SDK
+        if: runner.os == 'Windows'
+        uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
+        with:
+          cache: true
+
+      - name: Clippy and the tests
+        if: runner.os != 'Windows'
+        run: |
+          tools/sherpa-onnx-archives.sh
+          cargo clippy --release --all-targets -- -D warnings
+          cargo test --release
+
+      # The setup script changes this shell only, so everything runs in one step.
+      - name: Clippy and the tests (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          tools\windows-env.ps1
+          cargo clippy --release --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

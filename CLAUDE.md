@@ -84,6 +84,14 @@ Everything runs offline once models are downloaded.
   `git push --no-verify`. It tests the working tree, so it stops while
   anything is uncommitted, and when a stack is pushed it checks only the
   checked-out branch.
+- **Scanners**, also run by the hook: typos (spelling; words it must accept
+  go in `_typos.toml`, with why), zizmor (the workflows), cargo-machete
+  (unused dependencies) and gitleaks (secrets in unpushed commits). Their
+  versions are pinned in `tools/checkers.txt`; `tools\install-checkers.ps1`
+  or `tools/install-checkers.sh` installs exactly those, and the hook stops
+  while one is missing or at another version. The "Checks" workflow (by
+  hand or on `v*` tags) runs all of it on GitHub, with Clippy and the tests
+  on macOS and Windows.
 - **sherpa-onnx is linked as a shared library.** Its ONNX Runtime and ct2rs's
   SentencePiece bundle different protobuf versions, which clash when both are
   static. build.rs adds an `@executable_path` rpath for the dylibs.
