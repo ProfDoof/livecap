@@ -20,6 +20,36 @@ static ESPEAK: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
 /// with them, and split only before a space, so "3.5" and "1,000" stay whole.
 const CLAUSE_ENDS: [char; 7] = [',', '.', ';', ':', '?', '!', '…'];
 
+/// Splits text into clauses, each with the mark that ended it, if any.
+///
+/// Marks in a row end a clause together, and the last one stands for them all.
+/// None may stay in the clause: given "hola..", espeak-ng holds back a dot and
+/// reads it aloud ("punto") at the start of the next text it is given.
+fn clauses(text: &str) -> Vec<(String, Option<char>)> {
+    let mut clauses = Vec::new();
+    let mut clause = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = rest.trim_start_matches(CLAUSE_ENDS);
+        let marks = &rest[..rest.len() - after.len()];
+        if marks.is_empty() {
+            if c != '¿' && c != '¡' {
+                clause.push(c);
+            }
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        if after.chars().next().is_none_or(char::is_whitespace) {
+            clauses.push((std::mem::take(&mut clause), marks.chars().next_back()));
+        } else {
+            clause.push_str(marks);
+        }
+        rest = after;
+    }
+    clauses.push((clause, None));
+    clauses
+}
+
 /// Turns text into IPA for one espeak-ng voice, such as `es` or `es-419`.
 pub struct Phonemizer {
     /// The folder holding `espeak-ng-data`.
@@ -38,19 +68,10 @@ impl Phonemizer {
     /// The IPA for `text`, clause by clause, keeping the punctuation between them.
     pub fn ipa(&self, text: &str) -> Result<String> {
         let mut out = String::new();
-        let mut clause = String::new();
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            let ends = CLAUSE_ENDS.contains(&c) && chars.peek().is_none_or(|n| n.is_whitespace());
-            if ends {
-                self.push(&mut out, &clause)?;
-                clause.clear();
-                out.push(c);
-            } else if c != '¿' && c != '¡' {
-                clause.push(c);
-            }
+        for (clause, mark) in clauses(text) {
+            self.push(&mut out, &clause)?;
+            out.extend(mark);
         }
-        self.push(&mut out, &clause)?;
         Ok(out.trim().to_owned())
     }
 
@@ -120,5 +141,39 @@ impl Phonemizer {
             ipa.push_str(clause.trim());
         }
         Ok(ipa)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clauses that have words in them, as espeak-ng gets them.
+    fn split(text: &str) -> Vec<(String, Option<char>)> {
+        clauses(text).into_iter().map(|(clause, mark)| (clause.trim().to_owned(), mark)).filter(|(clause, _)| !clause.is_empty()).collect()
+    }
+
+    #[test]
+    fn marks_in_a_row_end_a_clause_together() {
+        for (text, clause, mark) in [
+            ("hola", "hola", None),
+            ("hola.", "hola", Some('.')),
+            ("hola...", "hola", Some('.')),
+            ("hola ...", "hola", Some('.')),
+            ("hola…", "hola", Some('…')),
+            ("¿hola...?", "hola", Some('?')),
+            ("¡hola?!", "hola", Some('!')),
+            ("3.5...", "3.5", Some('.')),
+        ] {
+            assert_eq!(split(text), [(clause.to_owned(), mark)], "{text}");
+        }
+    }
+
+    #[test]
+    fn clauses_split_only_at_marks_before_a_space() {
+        let pair = |a: &str, x, b: &str, y| [(a.to_owned(), x), (b.to_owned(), y)];
+        assert_eq!(split("hola... amigo"), pair("hola", Some('.'), "amigo", None));
+        assert_eq!(split("1,000 a 3.5, sí."), pair("1,000 a 3.5", Some(','), "sí", Some('.')));
+        assert_eq!(split("hola...amigo"), [("hola...amigo".to_owned(), None)]);
     }
 }
