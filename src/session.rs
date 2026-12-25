@@ -14,7 +14,7 @@ use crate::capture::{self, DeviceStream, Source};
 use crate::models::{ModelStore, OpusSize};
 use crate::recording::Recent;
 use crate::transcribe::{Recognizer, Transcriber, Tuning};
-use crate::translate::{self, Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
+use crate::translate::{self, Answer, Engine, GemmaSettings, Lanes, Lang, Languages, OpusSettings, Pair, Partials, Translation, Worker};
 
 /// What to translate into, and how.
 #[derive(Clone, Debug)]
@@ -36,7 +36,7 @@ impl Default for TranslateSettings {
             engine: default_engine(),
             partials: Partials::Auto,
             opus: OpusSettings { size: OpusSize::Big, threads: threads(2) },
-            gemma: GemmaSettings { threads: threads(4) },
+            gemma: GemmaSettings { threads: threads(4), answer: Answer::default() },
         }
     }
 }
@@ -66,7 +66,7 @@ impl TranslateOverrides {
             engine: self.engine.unwrap_or(base.engine),
             partials: self.partials.unwrap_or(base.partials),
             opus: OpusSettings { size: self.opus_size.unwrap_or(base.opus.size), threads: self.opus_threads.unwrap_or(base.opus.threads) },
-            gemma: GemmaSettings { threads: self.gemma_threads.unwrap_or(base.gemma.threads) },
+            gemma: GemmaSettings { threads: self.gemma_threads.unwrap_or(base.gemma.threads), ..base.gemma },
         })
     }
 }

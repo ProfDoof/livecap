@@ -33,7 +33,7 @@ use crate::playback::Output;
 use crate::recording::Recent;
 use crate::session::{Event, LiveSession, TranslateSettings, Update};
 use crate::transcribe::Tuning;
-use crate::translate::{Lang, Partials, Translation};
+use crate::translate::{Answer, Lang, Partials, Translation};
 
 /// How far speech may fall behind before what is waiting is dropped, so the
 /// listener hears what is being said now rather than a minute ago.
@@ -542,7 +542,7 @@ impl SpeakSession {
     /// Starts listening, and on its own thread loads the voice and opens
     /// `output`, so it never blocks the caller. If either fails, the session
     /// reports `Update::Failed` and stops. Only finished phrases are
-    /// translated and spoken. `translate` must have exactly one target.
+    /// translated and spoken, each with one translation. `translate` must have exactly one target.
     pub fn start(
         store: ModelStore,
         source: Source,
@@ -556,6 +556,7 @@ impl SpeakSession {
         let [to] = translate.languages.to() else { bail!("speaking needs exactly one language to speak") };
         let to = to.clone();
         translate.partials = Partials::Off;
+        translate.gemma.answer = Answer::FirstLine;
         let out = Arc::new(out);
 
         let (say, said) = unbounded::<Say>();

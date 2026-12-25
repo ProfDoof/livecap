@@ -288,6 +288,9 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   narrow string in the ANSI code page, so Opus-MT failed in a models folder
   whose name is outside it (tested with Cyrillic, code page 1252). Opus-MT
   gets the 8.3 short path instead. sherpa-onnx and llama.cpp were fine.
+- **TranslateGemma** sometimes writes several translations, one per line,
+  though its prompt asks for one. Speak for me stops it after the first line
+  (`Answer::FirstLine`); captions show them all.
 - **TranslateGemma:** the llama.cpp model must be freed before exit. A leaked
   model aborts during Metal cleanup (GGML_ASSERT rsets).
 - **macOS window, in the GUI layer:**
