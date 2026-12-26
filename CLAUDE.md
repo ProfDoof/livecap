@@ -201,7 +201,9 @@ captions serve better. `--file x.wav` speaks a recording instead, for trying it.
   each. Piper voices take IPA from espeak-ng, built from source by the
   `espeak-rs-sys` crate (bindgen, so Windows needs LLVM: `winget install
   LLVM.LLVM`). The IPA is made clause by clause, keeping the punctuation the
-  voices were trained with. Each voice download carries its own
+  voices were trained with. Marks in a row ("...") end a clause together: a
+  clause left ending in two dots makes espeak-ng say "punto" at the start of
+  the next phrase. Each voice download carries its own
   espeak-ng-data; espeak-ng keeps global state, so `phonemes.rs` holds one
   lock.
 - On macOS, the system's voices too (`apple:Carlos (Enhanced)`, listed by
@@ -286,6 +288,9 @@ finals, the Mac uses Apple Translation and Windows uses TranslateGemma.
   narrow string in the ANSI code page, so Opus-MT failed in a models folder
   whose name is outside it (tested with Cyrillic, code page 1252). Opus-MT
   gets the 8.3 short path instead. sherpa-onnx and llama.cpp were fine.
+- **TranslateGemma** sometimes writes several translations, one per line,
+  though its prompt asks for one. Speak for me stops it after the first line
+  (`Answer::FirstLine`); captions show them all.
 - **TranslateGemma:** the llama.cpp model must be freed before exit. A leaked
   model aborts during Metal cleanup (GGML_ASSERT rsets).
 - **macOS window, in the GUI layer:**

@@ -23,7 +23,7 @@ use crate::session::{LiveSession, TranslateOverrides, TranslateSettings, Update,
 use crate::speak::{self, SpeakSession, VoiceChoice};
 use crate::transcribe::{Recognizer, Suggestion, Tuning};
 use crate::transcript::Transcript;
-use crate::translate::{Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
+use crate::translate::{Answer, Engine, GemmaSettings, Lang, Languages, OpusSettings, Partials};
 use models_page::{ModelsPage, Request, Setup, SetupOutcome, Shared, Tab};
 
 /// How many settled lines to keep on screen and in memory.
@@ -287,7 +287,7 @@ impl Form {
             engine: self.engine,
             partials: self.partials,
             opus: OpusSettings { size: self.opus_size, threads: self.opus_threads },
-            gemma: GemmaSettings { threads: self.gemma_threads },
+            gemma: GemmaSettings { threads: self.gemma_threads, answer: Answer::default() },
         };
         let source = match &self.play {
             Some(path) => Source::File { path: path.clone(), pace: Pace::Live },

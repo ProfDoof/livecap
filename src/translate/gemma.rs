@@ -7,7 +7,7 @@
 //! same every time, so it is processed once when the translator opens and kept
 //! in the context's cache. Each translation then only processes the new text.
 
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, Weak};
 
 use anyhow::{Context, Result, bail};
@@ -21,7 +21,7 @@ use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
 use super::gemma_langs::LANGUAGES;
-use super::{Lang, Translator};
+use super::{Answer, GemmaSettings, Lang, Translator};
 use crate::caption::Text;
 use crate::models::GemmaModel;
 
@@ -85,14 +85,15 @@ pub struct Gemma {
     prefix_len: usize,
     /// Tokens that end the user's turn and start the model's.
     suffix: Vec<LlamaToken>,
+    answer: Answer,
 }
 
 impl Gemma {
-    pub fn open(files: &GemmaModel, from: &Lang, to: &Lang, threads: NonZeroU16) -> Result<Self> {
+    pub fn open(files: &GemmaModel, from: &Lang, to: &Lang, settings: GemmaSettings) -> Result<Self> {
         let (source, target) = (GemmaLang::find(from)?, GemmaLang::find(to)?);
         let loaded = load(files)?;
         let model = &loaded.model;
-        let threads = i32::from(threads.get());
+        let threads = i32::from(settings.threads.get());
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(CONTEXT_TOKENS))
             .with_n_batch(CONTEXT_TOKENS)
@@ -121,7 +122,7 @@ impl Gemma {
             batch.add(token, pos as i32, &[0], false)?;
         }
         ctx.decode(&mut batch).context("could not process the TranslateGemma prompt")?;
-        Ok(Self { ctx, loaded, sampler: LlamaSampler::greedy(), prefix_len: prefix.len(), suffix })
+        Ok(Self { ctx, loaded, sampler: LlamaSampler::greedy(), prefix_len: prefix.len(), suffix, answer: settings.answer })
     }
 }
 
@@ -158,6 +159,12 @@ impl Translator for Gemma {
                 break;
             }
             out.extend(vocab.token_to_piece(token, false, None));
+            if self.answer == Answer::FirstLine
+                && let Some(line) = finished_line(&out)
+            {
+                out = line.to_vec();
+                break;
+            }
             batch.clear();
             batch.add(token, pos, &[0], true)?;
             self.ctx.decode(&mut batch)?;
@@ -166,9 +173,31 @@ impl Translator for Gemma {
     }
 }
 
+/// The first line with text on it, once a line break has ended it. (In UTF-8,
+/// the byte of a line break is never part of another character.)
+fn finished_line(written: &[u8]) -> Option<&[u8]> {
+    let text = written.trim_ascii_start();
+    let end = text.iter().position(|&b| b == b'\n')?;
+    Some(&text[..end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_is_finished_by_the_break_after_its_text() {
+        let line = |written: &str| finished_line(written.as_bytes()).map(|line| String::from_utf8(line.to_vec()).unwrap());
+        // Nothing yet, or a line still being written.
+        assert_eq!(line(""), None);
+        assert_eq!(line("¿Me oyes hablar?"), None);
+        // Breaks before any text do not count.
+        assert_eq!(line("\n \n"), None);
+        assert_eq!(line("\n\n¿Me oyes"), None);
+        assert_eq!(line("\n¿Me oyes?\n"), Some("¿Me oyes?".into()));
+        // One token can hold the break and the start of the next line.
+        assert_eq!(line("Más o menos funciona.\nO:\nFunciona"), Some("Más o menos funciona.".into()));
+    }
 
     #[test]
     fn language_table_is_sorted_and_finds_codes() {

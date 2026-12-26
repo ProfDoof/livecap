@@ -199,6 +199,19 @@ pub struct OpusSettings {
 pub struct GemmaSettings {
     /// CPU threads for each language, for the work llama.cpp does not put on the GPU.
     pub threads: NonZeroU16,
+    pub answer: Answer,
+}
+
+/// How much of TranslateGemma's answer to use. Its prompt asks for only the
+/// translation, but it sometimes writes several, one per line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Answer {
+    /// All of it, alternatives included: for reading.
+    #[default]
+    Whole,
+    /// Only the first line, stopping the model there: for speaking, where a
+    /// listener would hear every alternative.
+    FirstLine,
 }
 
 /// Which translation engine to use.
@@ -261,7 +274,7 @@ pub fn open(engine: Engine, store: &ModelStore, pair: &Pair, opus: OpusSettings,
         #[cfg(target_os = "macos")]
         Engine::Apple => Box::new(apple::AppleTranslator::open(from, to)?),
         Engine::OpusMt => Box::new(opus_mt::OpusMt::open(&store.opus_mt_preferring(opus.size, from, to)?, to, opus.threads)?),
-        Engine::Gemma => Box::new(gemma::Gemma::open(&store.translategemma()?, from, to, gemma.threads)?),
+        Engine::Gemma => Box::new(gemma::Gemma::open(&store.translategemma()?, from, to, gemma)?),
     })
 }
 
